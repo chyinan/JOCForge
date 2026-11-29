@@ -853,3 +853,27 @@ Final packaged Studio test (fa6dcec26): 42.06 s first sealed 5.1, including 16.1
 ### Seven-carrier fit range and stereo level (2026-11-22)
 
 On the isolated 440 Hz ADM, idx2 and idx4 produced identical measurements for 72 out-of-range coefficients at fit gain 0.25. In weighted complex QMF space the affected object/band cells held -53.85 dB of total target energy. Holding rounding fixed, limiting the codes changed the predicted signal by -77.06 dB relative to total target energy. The seven-carrier search now fits against quarter-level references and rescales an out-of-range candidate vector proportionally before trial quantization and support scoring. On the full DaVinci programme, OpenJOC Stereo measured -30.3/-30.5/-30.5 LUFS (idx1/2/4), with zero quantizer overflows in the successful writer attempts. Diagnostic and production CMAF files matched byte-for-byte. Default 5.1 matched the original full-programme EC-3. Measurements, per-cell CSVs and audio: target/fit-energy-dpztkbtj. The error figures describe weighted fit windows; listening remains a separate assessment.
+
+## Bit-exact coefficient-search throughput, 2026-11-29
+
+On Windows x64 Ryzen 7 9800X3D, compare the Release build of main at
+`92e666cd5` with the candidate using the same 152.683-second, 36-track ADM.
+The candidate shares each band's weighted carrier data across object fits and
+uses the same score with hardware FMA and wider model-sample loops where
+supported. Candidate ordering, reduction order, and publication boundaries
+are unchanged.
+
+- Cold 5.1/1024 completed in 56.52 s versus 63.54 s. From the first programme
+  callback through publication, the time was 30.31 s versus 37.62 s.
+- Warm Flat7x/1664 completed in 32.71 s versus 36.99 s, with a cache hit on
+  both runs. The existing experimental output classification applies.
+- Full EC3 SHA-256 matched for both layouts. The cold measurement reported
+  the same programme loudness, dialogue loudness, and speech percentage.
+- A bit-exact speech FIR trial left the pre-encode stage near 26 s and was
+  dropped. A wrapper that selected vectorization by carrier count also
+  matched the stream bytes and lost the measured 5.1 throughput gain.
+
+Local evidence is in `E:/CodexStaging/jocforge-encode-results`, including
+full-run JSON, measured outputs, and preset coverage. Timing is host- and
+input-specific. The cold scan remains the next profiling target. Hardware
+timing on ARM is outside this measurement.

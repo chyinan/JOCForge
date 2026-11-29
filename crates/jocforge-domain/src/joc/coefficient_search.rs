@@ -1,6 +1,8 @@
 // pattern: Functional Core
 //! Selected multi-stage coefficient candidate enumeration and strict score search.
 
+use std::borrow::Cow;
+
 use crate::joc::{
     coefficient_normal_equations::CoefficientNormalEquation,
     coefficient_quantization::{
@@ -153,6 +155,28 @@ pub fn search_coefficient_cell_for_carriers<const CARRIER_COUNT: usize>(
     weight_words: &[u32; SLOT_COUNT],
     initial_eligibility: [bool; CARRIER_COUNT],
 ) -> Result<CoefficientFitResult<CARRIER_COUNT>, CoefficientSearchError> {
+    search_with_prepared_carriers(
+        provider,
+        equation,
+        target_words,
+        carrier_words,
+        weight_words,
+        initial_eligibility,
+        None,
+    )
+}
+
+// Keep the candidate and reduction order; vectorize independent model samples.
+#[multiversion::multiversion(targets("x86_64+avx2"))]
+pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
+    provider: &FitScoreProvider,
+    equation: &CoefficientNormalEquation<CARRIER_COUNT>,
+    target_words: &[u32],
+    carrier_words: &[u32],
+    weight_words: &[u32; SLOT_COUNT],
+    initial_eligibility: [bool; CARRIER_COUNT],
+    prepared_carriers: Option<&[f32]>,
+) -> Result<CoefficientFitResult<CARRIER_COUNT>, CoefficientSearchError> {
     let iteration_limit =
         u8::try_from(CARRIER_COUNT).map_err(|_| CoefficientSearchError::InputShape)?;
     if CARRIER_COUNT == 0 {
@@ -181,7 +205,13 @@ pub fn search_coefficient_cell_for_carriers<const CARRIER_COUNT: usize>(
     // Both high-band stages visit single-channel supports for the same equation.
     let mut singletons = [None; CARRIER_COUNT];
     let mut cell = FitCell {
-        band: WeightedFitBand::from_windows(equation, target_words, carrier_words, weight_words),
+        band: WeightedFitBand::from_windows(
+            equation,
+            target_words,
+            carrier_words,
+            weight_words,
+            prepared_carriers,
+        ),
         provider,
         equation,
         target_words,
@@ -305,10 +335,15 @@ struct FitCell<'a, const CARRIER_COUNT: usize> {
     carrier_words: &'a [u32],
     weight_words: &'a [u32; SLOT_COUNT],
     precision: CoefficientPrecision,
-    band: Option<WeightedFitBand>,
+    band: Option<WeightedFitBand<'a>>,
 }
 
 impl<const CARRIER_COUNT: usize> FitCell<'_, CARRIER_COUNT> {
+    #[expect(
+        clippy::inline_always,
+        reason = "Expose the measured sample loops to the selected AVX2 target."
+    )]
+    #[inline(always)]
     fn evaluate(
         &mut self,
         support: [bool; CARRIER_COUNT],
@@ -389,9 +424,9 @@ impl<const CARRIER_COUNT: usize> FitCell<'_, CARRIER_COUNT> {
 
 /// Slot-major complex samples packed once per cell. All support candidates reuse
 /// the weighted inputs, both target energies, and the scratch for the predicted row.
-struct WeightedFitBand {
+struct WeightedFitBand<'a> {
     target: Vec<f32>,
-    carriers: Vec<f32>,
+    carriers: Cow<'a, [f32]>,
     slot_width: usize,
     target_energy: f32,
     score_target_energy: f64,
@@ -399,42 +434,80 @@ struct WeightedFitBand {
     residual: Vec<f64>,
 }
 
-impl WeightedFitBand {
+const COMPLEX_ROW_WORDS: usize = SLOT_COUNT * BIN_COUNT * 2;
+
+fn pack_weighted_band(
+    row: &[u32],
+    weights: &[u32; SLOT_COUNT],
+    components: std::ops::Range<usize>,
+    result: &mut Vec<f32>,
+) {
+    for (slot, &weight) in row.chunks_exact(BIN_COUNT * 2).zip(weights) {
+        let weight = f32::from_bits(weight);
+        result.extend(
+            slot[components.clone()]
+                .iter()
+                .map(|&w| f32::from_bits(w) * weight),
+        );
+    }
+}
+
+/// The carrier band is shared by every object using this equation's bin range.
+pub(super) fn prepare_weighted_carrier_band<const C: usize>(
+    equation: &CoefficientNormalEquation<C>,
+    carrier_words: &[u32],
+    weight_words: &[u32; SLOT_COUNT],
+) -> Option<Vec<f32>> {
+    if carrier_words.len() != C * COMPLEX_ROW_WORDS {
+        return None;
+    }
+    let components = usize::from(equation.begin_bin()) * 2..usize::from(equation.end_bin()) * 2;
+    let mut carriers = Vec::with_capacity(SLOT_COUNT * components.len() * C);
+    for row in carrier_words.chunks_exact(COMPLEX_ROW_WORDS) {
+        pack_weighted_band(row, weight_words, components.clone(), &mut carriers);
+    }
+    carriers
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(carriers)
+}
+
+impl<'a> WeightedFitBand<'a> {
     fn from_windows<const C: usize>(
         equation: &CoefficientNormalEquation<C>,
         target_words: &[u32],
         carrier_words: &[u32],
         weight_words: &[u32; SLOT_COUNT],
+        prepared_carriers: Option<&'a [f32]>,
     ) -> Option<Self> {
-        let row_stride = SLOT_COUNT * BIN_COUNT * 2;
-        if target_words.len() != 15 * row_stride || carrier_words.len() != C * row_stride {
+        if target_words.len() != 15 * COMPLEX_ROW_WORDS
+            || carrier_words.len() != C * COMPLEX_ROW_WORDS
+        {
             return None;
         }
-        let begin = usize::from(equation.begin_bin()) * 2;
-        let end = usize::from(equation.end_bin()) * 2;
-        let slot_width = end - begin;
+        let components = usize::from(equation.begin_bin()) * 2..usize::from(equation.end_bin()) * 2;
+        let slot_width = components.len();
         let samples = SLOT_COUNT * slot_width;
-        let pack = |row: &[u32], result: &mut Vec<f32>| {
-            for (slot, &weight) in row.chunks_exact(BIN_COUNT * 2).zip(weight_words) {
-                let weight = f32::from_bits(weight);
-                result.extend(slot[begin..end].iter().map(|&w| f32::from_bits(w) * weight));
-            }
-        };
         let object = usize::from(equation.object());
         let mut target = Vec::with_capacity(samples);
-        pack(
-            &target_words[object * row_stride..(object + 1) * row_stride],
+        pack_weighted_band(
+            &target_words[object * COMPLEX_ROW_WORDS..(object + 1) * COMPLEX_ROW_WORDS],
+            weight_words,
+            components,
             &mut target,
         );
-        let mut carriers = Vec::with_capacity(samples * C);
-        for row in carrier_words.chunks_exact(row_stride) {
-            pack(row, &mut carriers);
-        }
-        // Standalone callers may supply different windows from those used to construct
-        // the equation. Keep the original per-support validation for invalid inputs.
-        if target.iter().chain(&carriers).any(|x| !x.is_finite()) {
+        // Standalone callers can pass different source windows from the equation input.
+        if target.iter().any(|x| !x.is_finite()) {
             return None;
         }
+        let carriers = match prepared_carriers {
+            Some(carriers) => Cow::Borrowed(carriers),
+            None => Cow::Owned(prepare_weighted_carrier_band(
+                equation,
+                carrier_words,
+                weight_words,
+            )?),
+        };
         let target_energy = normalization_energy(&target, slot_width);
         let score_target_energy = target.iter().fold(0., |sum, &x| {
             let x = f64::from(x);
@@ -451,6 +524,11 @@ impl WeightedFitBand {
         })
     }
 
+    #[expect(
+        clippy::inline_always,
+        reason = "Expose the measured sample loops to the selected AVX2 target."
+    )]
+    #[inline(always)]
     fn model_energy<const C: usize>(&mut self, solved: &CoefficientSolution<C>) -> f32 {
         let mut empty = true;
         for (&bits, carrier) in solved
@@ -480,6 +558,11 @@ impl WeightedFitBand {
         }
     }
 
+    #[expect(
+        clippy::inline_always,
+        reason = "Expose the measured sample loops to the selected AVX2 target."
+    )]
+    #[inline(always)]
     fn score<const C: usize>(
         &mut self,
         provider: &FitScoreProvider,
@@ -615,6 +698,20 @@ mod tests {
                 &carriers,
                 &[0x3f80_0000; SLOT_COUNT],
                 eligibility,
+            );
+            let weights = [0x3f80_0000; SLOT_COUNT];
+            let packed = prepare_weighted_carrier_band(&equation, &carriers, &weights).unwrap();
+            assert_eq!(
+                result,
+                search_with_prepared_carriers(
+                    &provider,
+                    &equation,
+                    &targets,
+                    &carriers,
+                    &weights,
+                    eligibility,
+                    Some(&packed),
+                ),
             );
             if !eligibility.iter().any(|enabled| *enabled) {
                 assert_eq!(result, Err(CoefficientSearchError::EmptyInitialEligibility));

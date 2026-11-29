@@ -129,6 +129,11 @@ impl FitScoreProvider {
         })
     }
 
+    #[expect(
+        clippy::inline_always,
+        reason = "Expose the existing fused operations to the selected FMA target."
+    )]
+    #[inline(always)]
     fn score(
         &self,
         error: f64,
@@ -163,6 +168,11 @@ impl FitScoreProvider {
     }
 
     #[allow(clippy::many_single_char_names)] // Names mirror the approved polynomial contract.
+    #[expect(
+        clippy::inline_always,
+        reason = "Expose the existing fused operations to the selected FMA target."
+    )]
+    #[inline(always)]
     fn log10(&self, value: f64) -> Result<f64, FitScoreError> {
         if !value.is_finite() || value <= 0.0 {
             return Err(FitScoreError::NumericDomain);
@@ -225,6 +235,11 @@ impl FitScoreProvider {
     }
 
     #[allow(clippy::float_cmp)] // Exact 0 and 1 branches are part of the approved kernel.
+    #[expect(
+        clippy::inline_always,
+        reason = "Expose the existing fused operations to the selected FMA target."
+    )]
+    #[inline(always)]
     fn pow10(&self, value: f64) -> Result<f64, FitScoreError> {
         if !value.is_finite() || value < 0.0 {
             return Err(FitScoreError::NumericDomain);
@@ -429,6 +444,8 @@ pub fn score_trial_coefficients_for_carriers<const CARRIER_COUNT: usize>(
     evaluate_fit_energies(provider, error, model_energy, target_energy)
 }
 
+// The FMA tier accelerates the same explicitly fused operations in the score.
+#[multiversion::multiversion(targets("x86_64+fma"))]
 pub(crate) fn evaluate_fit_energies(
     provider: &FitScoreProvider,
     error: f64,

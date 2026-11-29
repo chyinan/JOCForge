@@ -22,8 +22,8 @@ use crate::{
             write_fit_representation_with_resolved_profile, write_fit_representation_with_retry,
         },
         coefficient_search::{
-            CoefficientFitResult, CoefficientSearchError, search_coefficient_cell_for_carriers,
-            search_selected_coefficient_cell,
+            CoefficientFitResult, CoefficientSearchError, prepare_weighted_carrier_band,
+            search_with_prepared_carriers,
         },
         fit_score::FitScoreProvider,
         seven_carrier_windows::{
@@ -378,14 +378,17 @@ fn fit_seven_carrier_objects(
     let mut score_call_count = 0_u32;
     let cells = fit_independent_cells(
         &equations[..object_count as usize * BAND_COUNT],
-        |equation| {
-            search_coefficient_cell_for_carriers::<SEVEN_CHANNEL_COUNT>(
+        &carrier_words,
+        weight_words,
+        |equation, prepared_carriers| {
+            search_with_prepared_carriers(
                 score_provider,
                 equation,
                 target_windows,
                 &carrier_words,
                 weight_words,
                 [true; SEVEN_CHANNEL_COUNT],
+                prepared_carriers,
             )
         },
     )?;
@@ -988,12 +991,24 @@ pub(crate) fn stage_coefficient_fit_with_geometry_inputs(
 /// Search cells independently; collect in original order, including error precedence.
 fn fit_independent_cells<const C: usize>(
     equations: &[CoefficientNormalEquation<C>],
+    carrier_words: &[u32],
+    weight_words: &[u32; 48],
     search: impl Fn(
         &CoefficientNormalEquation<C>,
+        Option<&[f32]>,
     ) -> Result<CoefficientFitResult<C>, CoefficientSearchError>
     + Sync,
 ) -> Result<Vec<CoefficientFitResult<C>>, CoefficientFittingError> {
-    crate::dsp_workers::map_slice(equations, 8, search).map_err(CoefficientFittingError::Search)
+    // Equations are object-major, so the first object supplies every band range.
+    let bands: Vec<_> = equations
+        .iter()
+        .take(BAND_COUNT)
+        .map(|eq| prepare_weighted_carrier_band(eq, carrier_words, weight_words))
+        .collect();
+    crate::dsp_workers::map_slice(equations, 8, |eq| {
+        search(eq, bands[usize::from(eq.band())].as_deref())
+    })
+    .map_err(CoefficientFittingError::Search)
 }
 
 fn assemble_fit(
@@ -1028,8 +1043,10 @@ fn assemble_fit(
     let mut score_call_count = 0_u32;
     let cells = fit_independent_cells(
         &equations[..object_count as usize * BAND_COUNT],
-        |equation| {
-            search_selected_coefficient_cell(
+        carrier_words,
+        temporal.after().weight_words(),
+        |equation, prepared_carriers| {
+            search_with_prepared_carriers(
                 score_provider,
                 equation,
                 target_words,
@@ -1040,6 +1057,7 @@ fn assemble_fit(
                 } else {
                     [true; CHANNEL_COUNT]
                 },
+                prepared_carriers,
             )
         },
     )?;
