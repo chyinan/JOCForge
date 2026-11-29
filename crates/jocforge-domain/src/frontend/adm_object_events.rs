@@ -623,11 +623,14 @@ mod tests {
         );
         // Preserve an existing sample-contiguous timeline even when the lexical
         // endpoints disagree by a microsecond.
-        let legacy = xml
+        let xml_without_frame_count = xml
             .replace(".033367", ".033375")
             .replace(".033366", ".033353")
             .replace(".066733", ".066729");
-        assert_eq!(timeline(&legacy).unwrap(), timeline(xml).unwrap());
+        assert_eq!(
+            timeline(&xml_without_frame_count).unwrap(),
+            timeline(xml).unwrap()
+        );
         // A real authored gap/overlap is not a rounding fix.
         for duration in [".033365", ".033368"] {
             assert_eq!(
