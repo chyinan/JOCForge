@@ -163,30 +163,22 @@ struct WorkingCandidates {
 
 impl WorkingCandidates {
     fn compress(&mut self, survivors: &[usize]) {
-        self.ids = select_values(&self.ids, survivors);
-        self.ordinals = select_values(&self.ordinals, survivors);
-        self.positions = select_values(&self.positions, survivors);
-        self.widths = select_values(&self.widths, survivors);
-        self.attributes = select_values(&self.attributes, survivors);
-        self.support = select_values(&self.support, survivors);
-        self.features = self
-            .features
-            .iter()
-            .map(|row| select_values(row, survivors))
-            .collect();
-        self.responses = self
-            .responses
-            .iter()
-            .map(|row| select_values(row, survivors))
-            .collect();
-        self.affinity = survivors
-            .iter()
-            .map(|row| select_values(&self.affinity[*row], survivors))
-            .collect();
-        self.complement = survivors
-            .iter()
-            .map(|row| select_values(&self.complement[*row], survivors))
-            .collect();
+        retain_selected(&mut self.ids, survivors);
+        retain_selected(&mut self.ordinals, survivors);
+        retain_selected(&mut self.positions, survivors);
+        retain_selected(&mut self.widths, survivors);
+        retain_selected(&mut self.attributes, survivors);
+        retain_selected(&mut self.support, survivors);
+        for row in self.features.iter_mut().chain(&mut self.responses) {
+            retain_selected(row, survivors);
+        }
+        for rows in [&mut self.affinity, &mut self.complement] {
+            for (output, &input) in survivors.iter().enumerate() {
+                rows.swap(output, input);
+                retain_selected(&mut rows[output], survivors);
+            }
+            rows.truncate(survivors.len());
+        }
     }
 }
 
@@ -623,18 +615,19 @@ fn score_candidates(
     normalizers: &[u32],
     previous_ids: &[u32],
 ) -> Result<Vec<u32>, SelectorError> {
+    let features_by_candidate: Vec<[f32; FEATURE_BANDS]> = (0..working.ids.len())
+        .map(|candidate| {
+            std::array::from_fn(|band| f32::from_bits(working.features[band][candidate]))
+        })
+        .collect();
     let mut scores = vec![0; working.ids.len()];
     for (candidate, score_slot) in scores.iter_mut().enumerate() {
         let previous = previous_ids.contains(&working.ids[candidate]);
         let mut score = 0;
-        for (band, feature_band) in working.features.iter().enumerate() {
-            let mut affinity_sum = 0;
-            for (other, feature_value) in feature_band.iter().enumerate() {
-                affinity_sum = add(
-                    affinity_sum,
-                    multiply(*feature_value, working.affinity[candidate][other])?,
-                )?;
-            }
+        let affinity_sums =
+            sum_affinity_by_band(&features_by_candidate, &working.affinity[candidate]);
+        for (band, sum) in affinity_sums.into_iter().enumerate() {
+            let mut affinity_sum = finite_word(sum)?;
             if previous {
                 affinity_sum = multiply(affinity_sum, SIX_WORD)?;
             }
@@ -650,6 +643,24 @@ fn score_candidates(
         *score_slot = score;
     }
     Ok(scores)
+}
+
+// Bands are independent SIMD lanes. Each band still adds other candidates in order.
+#[multiversion::multiversion(targets("x86_64+avx2"))]
+fn sum_affinity_by_band(
+    features_by_candidate: &[[f32; FEATURE_BANDS]],
+    affinity: &[u32],
+) -> [f32; FEATURE_BANDS] {
+    let mut sums = [0.0; FEATURE_BANDS];
+    for (features, &weight) in features_by_candidate.iter().zip(affinity) {
+        let weight = f32::from_bits(weight);
+        for (sum, &feature) in sums.iter_mut().zip(features) {
+            *sum += feature * weight;
+        }
+    }
+    // Only fixed-order products and additions precede the finite check. Once
+    // non-finite, a band's sum cannot become finite later in this reduction.
+    sums
 }
 
 fn first_eligible_slot(
@@ -750,8 +761,12 @@ fn squared_distance(left: [u32; 3], right: [u32; 3]) -> Result<u32, SelectorErro
     Ok(total)
 }
 
-fn select_values<T: Copy>(values: &[T], indices: &[usize]) -> Vec<T> {
-    indices.iter().map(|index| values[*index]).collect()
+fn retain_selected<T: Copy>(values: &mut Vec<T>, indices: &[usize]) {
+    debug_assert!(indices.windows(2).all(|pair| pair[0] < pair[1]));
+    for (output, &input) in indices.iter().enumerate() {
+        values[output] = values[input];
+    }
+    values.truncate(indices.len());
 }
 
 fn is_finite(word: u32) -> bool {
@@ -812,6 +827,10 @@ pub(crate) fn pow32(base: u32, exponent: u32) -> Result<u32, SelectorError> {
     let exponent = f32::from_bits(exponent);
     if !base.is_finite() || !exponent.is_finite() || base < 0.0 {
         return Err(SelectorError::NumericFailure);
+    }
+
+    if base.to_bits() == ONE_WORD {
+        return Ok(ONE_WORD);
     }
 
     // Promote the exact input words before power evaluation and round the result once to F32.

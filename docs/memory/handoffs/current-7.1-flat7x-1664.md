@@ -877,3 +877,98 @@ Local evidence is in `E:/CodexStaging/jocforge-encode-results`, including
 full-run JSON, measured outputs, and preset coverage. Timing is host- and
 input-specific. The cold scan remains the next profiling target. Hardware
 timing on ARM is outside this measurement.
+
+## Cold-cache encoding profile, 2026-12-01
+
+Windows x64 Ryzen 7 9800X3D, Release, same 152.683 s 36-track ADM and E:
+NTFS output volume. Both runs used fresh loudness caches. Compared with
+`23f7c1bdf`, 5.1/1024 wall time was 70.79 to 60.13 s. Time before the first
+programme callback was 29.89 to 28.06 s, and callback-to-publication time was
+40.90 to 32.07 s. Both complete 19,546,112-byte EC3 files have SHA-256
+`7124f6f3d6159d836950e17762c99c7c296a67879b003a342f93fb3bc3990f26`.
+
+The selector retains survivors in place and accumulates independent bands
+across SIMD lanes in unchanged per-band order. Windows single-stream staging
+uses a write-through handle and verifies the same readback, extent, digest,
+and CRC before returning its receipt. Final publication retains its full sync
+and rename. The paired writer retains its explicit sync path. Local testing
+exercised ordinary I/O and cross-process no-replace, while power-loss behavior
+remains unmeasured.
+
+Diagnostic timings on a 20 s excerpt showed producer waits after replacing the
+per-frame explicit sync. A 12-thread trial was slower than eight threads. The
+next profiling target is the repeated spatial producer work in Meter and MAIN.
+The 30 s cold-cache target remains open for this programme. Run receipts and
+profile samples are under `E:/CodexStaging/jocforge-encode-results`.
+
+## Meter and MAIN shared numerical inputs, 2026-12-01
+
+Read-only diagnostic probes ran against the cold-selector workspace on
+`23f7c1bdf`. The same 152.683 s ADM and 5.1/1024 configuration were used with
+new loudness caches. The uninstrumented control took 51.16 s on this run.
+The two instrumented full files matched its complete EC3 bytes. The probes
+logged numerical fingerprints at every eleventh normal callback. The
+instrumentation was removed after building the probe executables.
+
+- At 434 sampled normal callbacks, all 19,964 paired post-window input row
+  fingerprints and gates matched, including 16,717 active nonzero pairs.
+  All 434 selector input sets matched across candidate IDs, geometry,
+  features, responses, and previous selected IDs.
+- At the same stride, all 434 sampled F04 slot sets, compact matrices,
+  previous overlap rows, and current mixer rows matched. All 434 sampled
+  default F05 reader records, panned targets, and ID11 bodies also matched.
+- In a separate 20 s excerpt with surround -9 dB and height -12 dB, all 57
+  sampled F04 pairs still matched. All 57 sampled F05 panned target pairs
+  differed, first sampled at callback 11. Reader records and ID11 bodies
+  still matched. The instrumented excerpt matched its own complete EC3
+  control bytes.
+
+These are numerical comparisons under the same prepared-input coordinate
+system. Meter and MAIN retain their separate owner identities, trim handling,
+and drain schedules. A common producer remains a design candidate ahead
+of F05 panning. It needs explicit typed delivery to both consumers. The
+sampled MAIN selector and U04 averaged 410 us, or about 2 s over the normal
+callbacks if that one computation were fully shared. The measured default
+drain, terminal Meter handoff, and MAIN publication dependencies still
+govern the 30 s target.
+
+Local records: `full-reuse-probe-dec01/reuse.json`,
+`full-reuse-fork-probe-dec01/fork.json`, and
+`short-manual-trim-reuse-probe-dec01/fork.json` under
+`E:/CodexStaging/jocforge-encode-results`. Next experiment: connect a
+common numerical producer as far as F04 while deriving F05 separately.
+
+## Cold-cache optimization limits, 2026-12-01
+
+The same 152.683 s 5.1/1024 ADM was encoded with fresh loudness caches on
+both sides of two order-reversed pairs. The prior cold-selector candidate
+took 56.34 and 56.27 s. Fusing Installed48 scaling and windowing, reserving
+canonical state buffers proportionally, and retaining candidate-major
+selector features took 56.61 and 56.78 s together. Each full stream matched
+its control byte for byte. The changes had modest gains on repeated short
+excerpts. The full results did not support keeping them. An extra AVX2
+mixer experiment had no stable short-run gain either.
+
+A temporary native pipeline probe started MAIN spatial production before
+Meter completion and kept a queue capped at 640 normal callbacks. It
+constructed both consumers from the same strictly typed cold roots.
+Measurement still completed before source commit or publication. For a
+20 s excerpt, the ordinary runs were 8.29 and 8.18 s and peak working sets
+were 48.4 and 44.0 MiB. The overlap runs were 8.10 and 8.03 s and peak
+working sets were 2931.6 and 2939.5 MiB. The complete streams again matched.
+Earlier preparation shortened the post-Meter phase while competing with
+Meter, and retaining the per-callback owning states raised working set by
+about 2.8 GiB. This is useful workload and memory evidence for a future
+shared numerical producer. The early-producer probe was restored.
+
+The PGO training stream matched the 20 s control. The installed LLVM 23
+tool rejected Rust 1.95's LLVM 22 raw profile format. Downloading the
+matching component timed out. There is no optimized PGO timing.
+
+The prior cold-selector source is retained. Evidence:
+`extreme-full-control*/result.json`, `extreme-full-selector*/result.json`,
+and `extreme-overlap*/result.json` under
+`E:/CodexStaging/jocforge-encode-results`. The next useful design target is
+a single F03/F04 numerical producer with two typed consumers and compact,
+bounded handoff data. It should avoid preserving full MAIN owner roots
+while retaining separate Meter/MAIN F05 derivation and publication order.

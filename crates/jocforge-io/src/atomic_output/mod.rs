@@ -218,6 +218,7 @@ pub struct AtomicOutputStaging {
     product_name: String,
     attempt_id: String,
     file: Option<File>,
+    write_through: bool,
     state: SessionState,
 }
 
@@ -253,23 +254,29 @@ impl AtomicOutputStaging {
         }
 
         let staging_path = directory.join(configuration.staging_name());
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(staging_path)
-            .map_err(|error| {
-                let failure = if error.kind() == io::ErrorKind::AlreadyExists {
-                    OutputIoFailure::StagingPathExists
-                } else {
-                    OutputIoFailure::Io
-                };
-                OutputIoError {
-                    phase: OutputIoPhase::Setup,
-                    failure,
-                    io_kind: Some(error.kind()),
-                }
-            })?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        // The paired writer owns its own write/flush/sync receipt protocol.
+        let write_through = cfg!(windows) && configuration.flat7x_target().is_none();
+        #[cfg(windows)]
+        if write_through {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_WRITE_THROUGH;
+
+            options.custom_flags(FILE_FLAG_WRITE_THROUGH);
+        }
+        let file = options.open(staging_path).map_err(|error| {
+            let failure = if error.kind() == io::ErrorKind::AlreadyExists {
+                OutputIoFailure::StagingPathExists
+            } else {
+                OutputIoFailure::Io
+            };
+            OutputIoError {
+                phase: OutputIoPhase::Setup,
+                failure,
+                io_kind: Some(error.kind()),
+            }
+        })?;
 
         Ok(Self {
             directory: directory.to_path_buf(),
@@ -278,12 +285,13 @@ impl AtomicOutputStaging {
             product_name: configuration.product_name().to_owned(),
             attempt_id: configuration.attempt_id().to_owned(),
             file: Some(file),
+            write_through,
             state: SessionState::Open,
         })
     }
 
     /// Writes one exact source proposal. Success means complete readback and
-    /// file fsync have finished; it does not install any parent owner state.
+    /// durable I/O have finished; parent owner installation remains separate.
     pub fn append(
         &mut self,
         proposal: &OutputAppendProposal,
@@ -506,7 +514,8 @@ impl AtomicOutputStaging {
         let mut readback = vec![0_u8; frame_bytes.len()];
         file.read_exact(&mut readback)
             .map_err(|error| OutputIoError::from_io(OutputIoPhase::AppendReadback, &error))?;
-        if readback.as_slice() != frame_bytes || sha256(&readback) != *proposal.frame_sha256() {
+        let readback_sha256 = sha256(&readback);
+        if readback.as_slice() != frame_bytes || readback_sha256 != *proposal.frame_sha256() {
             return Err(OutputIoError::new(
                 OutputIoPhase::AppendReadback,
                 OutputIoFailure::ReadbackMismatch,
@@ -521,13 +530,17 @@ impl AtomicOutputStaging {
         }
         file.flush()
             .map_err(|error| OutputIoError::from_io(OutputIoPhase::AppendFlush, &error))?;
-        file.sync_all()
-            .map_err(|error| OutputIoError::from_io(OutputIoPhase::AppendFileSync, &error))?;
+        // A successful write on a Windows write-through handle already flushes
+        // the write without waiting for the file cache's lazy writer. The other
+        // staging handles complete durability with an explicit file sync.
+        if !self.write_through {
+            file.sync_all()
+                .map_err(|error| OutputIoError::from_io(OutputIoPhase::AppendFileSync, &error))?;
+        }
 
-        // SAFETY: this exact proposal was written at its declared offset; write
-        // progress, final length, exact readback, frame hash, CRC residual,
-        // flush, and file sync were all checked on this same staging handle.
-        unsafe { proposal.record_durable_io_success(write_calls, sha256(&readback), crc_residual) }
+        // SAFETY: this handle completed write-through or explicit file sync.
+        // Its write progress, extent, exact readback, frame hash and CRC were checked.
+        unsafe { proposal.record_durable_io_success(write_calls, readback_sha256, crc_residual) }
             .map_err(|_| {
                 OutputIoError::new(
                     OutputIoPhase::AppendFileSync,

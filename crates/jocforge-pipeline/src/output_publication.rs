@@ -737,7 +737,7 @@ fn validate_candidate_output_pair<SourceIndex: Eq>(
 }
 
 /// Applies the approved suppression/append branch. Append returns only after
-/// exact readback and file fsync; the returned owner proposal remains uninstalled.
+/// verified readback and durable staging; the owner proposal stays uninstalled.
 pub fn stage_output_source(
     staging: &mut ProgrammeOutputStaging,
     binding: &ProgrammeOutputBinding,
