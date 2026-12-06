@@ -33,12 +33,10 @@ pub use jocforge_domain::analysis::{
 use crate::{PreparedJobInput, spatial_callback::MainSpatialSource};
 
 const SOURCE_ANALYSIS_STACK_BYTES: usize = 16 * 1024 * 1024;
-const TRANSIENT_PARAMETERS: &[u8] = include_bytes!(
-    "../../../outputs/IMPLEMENTER_SUPPLEMENTS/ANALYSIS-ROOT-APPROVED-SOURCE-LEAVES-V1/approved/parameters/transient-d05-authorized-v1.json"
-);
-const POLICY_PARAMETERS: &[u8] = include_bytes!(
-    "../../../outputs/IMPLEMENTER_SUPPLEMENTS/ANALYSIS-ROOT-APPROVED-SOURCE-LEAVES-V1/approved/parameters/policy-authorized-v1.json"
-);
+const TRANSIENT_PARAMETERS: &[u8] =
+    include_bytes!("../assets/source-analysis/transient-d05-authorized-v1.json");
+const POLICY_PARAMETERS: &[u8] =
+    include_bytes!("../assets/source-analysis/policy-authorized-v1.json");
 
 /// Hash-validated F07-F10 values: transient and policy rows from the approved source-leaves package,
 /// with the transform table loaded through the domain's selected provider identity gate.
@@ -237,6 +235,24 @@ mod tests {
         timeline::CodecSourceIndex,
         transaction::{AttemptId, CallbackTransactionId},
     };
+
+    #[test]
+    fn packaged_parameters_match_the_supplement_package_when_present() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../outputs/IMPLEMENTER_SUPPLEMENTS/ANALYSIS-ROOT-APPROVED-SOURCE-LEAVES-V1/approved/parameters",
+        );
+        if !root.is_dir() {
+            return;
+        }
+        assert_eq!(
+            std::fs::read(root.join("transient-d05-authorized-v1.json")).unwrap(),
+            super::TRANSIENT_PARAMETERS
+        );
+        assert_eq!(
+            std::fs::read(root.join("policy-authorized-v1.json")).unwrap(),
+            super::POLICY_PARAMETERS
+        );
+    }
 
     #[test]
     fn source_analysis_loads_selected_dee_window_from_domain_provider() {

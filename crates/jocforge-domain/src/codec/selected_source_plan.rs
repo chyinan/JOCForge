@@ -195,7 +195,7 @@ pub fn prepare_selected_source_numeric_plan<'a>(
         .map_err(SelectedSourcePlanError::OwnerTransaction)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{SelectedSourcePlanError, prepare_selected_source_numeric_plan};
     use crate::{

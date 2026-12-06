@@ -315,7 +315,7 @@ fn selected_bsi_profile_inputs(
     Ok((mixing, information))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
     use crate::{

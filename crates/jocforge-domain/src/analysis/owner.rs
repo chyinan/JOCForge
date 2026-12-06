@@ -1211,7 +1211,7 @@ fn map_transaction_stage_error(_: SourceTransactionStageError) -> AnalysisOwnerS
     AnalysisOwnerStageError::SourceTransactionRejected
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{
         AnalysisNumericPlanStage, AnalysisOwnerGtcReceiptError, AnalysisOwnerParentHandoffError,

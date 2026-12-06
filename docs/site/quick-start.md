@@ -3,6 +3,12 @@
 Install Rust and Cargo, then install the CLI:
 
 ```sh
+cargo install jocforge --locked
+```
+
+Or build this repository:
+
+```sh
 git clone https://github.com/chyinan/JOCForge.git
 cd JOCForge
 cargo install --path crates/jocforge-cli --locked

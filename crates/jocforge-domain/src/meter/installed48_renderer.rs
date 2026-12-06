@@ -525,7 +525,7 @@ fn zero_rows(row_count: usize, sample_count: usize) -> Vec<Vec<u32>> {
     (0..row_count).map(|_| vec![0; sample_count]).collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod prefix_precision_tests {
     use crate::spatial::installed48_render::{filtered_prefix_scales, mix_filtered_prefix_sample};
     use serde_json::Value;

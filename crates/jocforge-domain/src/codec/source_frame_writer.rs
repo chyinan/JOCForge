@@ -161,7 +161,7 @@ pub fn prepare_selected_source_frame_candidate<'a>(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{SelectedSourceFrameWriterError, prepare_selected_source_frame_candidate};
     use crate::{

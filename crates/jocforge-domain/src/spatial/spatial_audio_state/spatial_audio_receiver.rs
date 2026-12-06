@@ -1237,5 +1237,5 @@ fn map_descriptor_error(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests;

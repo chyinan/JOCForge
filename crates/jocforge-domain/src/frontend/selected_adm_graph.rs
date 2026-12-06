@@ -1250,7 +1250,7 @@ fn parse_selected_object_semantic_key(object_id: &str) -> Result<u32, SelectedAd
         .ok_or(SelectedAdmGraphError::ObjectIdentifier)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod object_sampler_owner_binding_tests {
     use super::{
         ChnaTrackIndex, ObjectSamplerOwnerBinding, ObjectSamplerOwnerOrdinal, PhysicalHostIndex,

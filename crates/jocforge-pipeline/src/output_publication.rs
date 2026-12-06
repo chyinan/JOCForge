@@ -39,7 +39,7 @@ type OutputStagingCore = AtomicOutputStaging;
 #[cfg(target_arch = "wasm32")]
 type OutputStagingCore = MemoryOutputStaging;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests;
 
 /// IO staging capability created from one typed programme/output binding.

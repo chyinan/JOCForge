@@ -1843,7 +1843,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod i0_audio_block_series_tests {
     use std::sync::Arc;
 

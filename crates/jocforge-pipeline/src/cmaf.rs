@@ -395,7 +395,7 @@ pub(crate) fn package(
     output.flush()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
 

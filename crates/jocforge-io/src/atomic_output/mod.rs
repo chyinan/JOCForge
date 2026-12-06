@@ -1,7 +1,7 @@
 // pattern: Imperative Shell
 //! Local-model F15P staging writes for already validated source proposals.
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests;
 
 pub mod memory;

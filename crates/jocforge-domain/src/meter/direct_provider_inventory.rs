@@ -464,7 +464,7 @@ fn decode_hex<const N: usize>(value: &str) -> Option<[u8; N]> {
     Some(decoded)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{
         MeterDirectProviderInventoryError, MeterDirectProviderPayloads,

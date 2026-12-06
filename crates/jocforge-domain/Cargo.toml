@@ -3,7 +3,11 @@ name = "jocforge-domain"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
+description = "Selected-profile JOC encode domain for codec, metering, and spatial state"
+readme = "README.md"
+exclude = ["tests/*.rs"]
 
 [features]
 default = ["parallel"]

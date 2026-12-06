@@ -565,7 +565,7 @@ pub(crate) fn q15_array<const N: usize>(
     Ok(output)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{
         F04ParameterProviderError, PACKAGE_SHA256, RECEIVER_PARAMETER_BUNDLE_ID,

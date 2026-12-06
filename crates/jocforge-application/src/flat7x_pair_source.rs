@@ -1067,7 +1067,7 @@ pub fn prepare_flat7x_pair_audio_blocks<'pcm, 'd0>(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{
         Flat7xAnalysisGeneration, Flat7xD0AudioSpanInput, Flat7xD0AudioSpanProducerState,
