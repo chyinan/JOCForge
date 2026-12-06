@@ -54,6 +54,7 @@ plugins:
           nav_translations:
             Home: 首页
             Quick start: 快速开始
+            Install from crates.io: 从 crates.io 安装
             Encoding: 编码指南
             Layouts and objects: 布局与对象
             Substreams and signalling: 子流与信令
@@ -84,6 +85,7 @@ copyright: JOCForge contributors · Apache-2.0
 nav:
   - Home: index.md
   - Quick start: quick-start.md
+  - Install from crates.io: crates-io.md
   - Encoding:
       - Layouts and objects: layouts.md
       - Substreams and signalling: substreams.md
