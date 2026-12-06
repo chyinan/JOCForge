@@ -530,7 +530,7 @@ fn mantissa_bits(rows: &[Vec<u8>]) -> usize {
         + counts[2].div_ceil(3) * 7
         + counts[4].div_ceil(2) * 7
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
 

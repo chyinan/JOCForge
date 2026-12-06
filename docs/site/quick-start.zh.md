@@ -3,6 +3,12 @@
 安装 Rust 和 Cargo 后，安装 CLI：
 
 ```sh
+cargo install jocforge --locked
+```
+
+也可以从本仓库构建：
+
+```sh
 git clone https://github.com/chyinan/JOCForge.git
 cd JOCForge
 cargo install --path crates/jocforge-cli --locked

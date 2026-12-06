@@ -144,7 +144,7 @@ where
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
     use serde_json::Value;

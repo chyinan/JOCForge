@@ -4117,5 +4117,5 @@ fn find_object_event<'a>(
     events.get(index)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests;

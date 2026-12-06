@@ -1256,5 +1256,5 @@ fn lowercase_hex(bytes: &[u8]) -> String {
     String::from_utf8(encoded).expect("hex digits are ASCII")
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests;

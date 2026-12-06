@@ -321,7 +321,7 @@ impl Flat7xAuAppendIoFailure {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use std::{
         fs::{self, File, OpenOptions},

@@ -761,7 +761,7 @@ pub fn ready_to_finalize(
         && prepass.ready_to_finalize()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
     use jocforge_domain::frontend::{

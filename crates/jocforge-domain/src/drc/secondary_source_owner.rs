@@ -489,5 +489,5 @@ fn finite_planes_from_carrier(
         .map_err(|_| SecondarySourceError::Carrier(SecondaryCarrierError::InputShape))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests;

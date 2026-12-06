@@ -377,7 +377,7 @@ impl<'a> ParsedRiffPcm24<'a> {
         Ok(self)
     }
 
-    pub const fn channels(&self) -> u16 {
+    pub fn channels(&self) -> u16 {
         if self.bed_mix_sources.is_empty() {
             self.channels
         } else {
@@ -385,7 +385,7 @@ impl<'a> ParsedRiffPcm24<'a> {
         }
     }
 
-    pub const fn block_align(&self) -> u16 {
+    pub fn block_align(&self) -> u16 {
         self.channels() * (self.pcm_bits() / 8)
     }
 

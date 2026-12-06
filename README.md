@@ -59,7 +59,19 @@ Five-carrier profiles use `--data-rate`; seven-carrier profiles use `--total-rat
 
 ## Quick start
 
-Download a prebuilt binary from [Releases](https://github.com/chyinan/JOCForge/releases/latest), or install the CLI from source:
+Install the CLI from crates.io, or download a prebuilt binary from [Releases](https://github.com/chyinan/JOCForge/releases/latest):
+
+```sh
+cargo install jocforge --locked
+```
+
+Rust projects can depend on the same package. It re-exports the encode pipeline, including `jocforge::encode_request`:
+
+```sh
+cargo add jocforge
+```
+
+To build this repository instead:
 
 ```sh
 git clone https://github.com/chyinan/JOCForge.git

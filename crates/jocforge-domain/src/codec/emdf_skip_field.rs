@@ -84,7 +84,7 @@ pub fn write_flat7x_d0_block2_skipfld(
     Ok(writer.cursor())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
 

@@ -869,10 +869,10 @@ fn validate_exponent_and_coefficient_plan(
     exponent_plan_by_block: &[BlockExponentPlan; BLOCK_COUNT],
     main_exponent_syntax: MainExponentSyntax,
 ) -> Result<(), SelectedFramePlanError> {
-    if let MainExponentSyntax::FrameCodes(codes) = main_exponent_syntax
-        && codes.iter().any(|code| *code > 31)
-    {
-        return Err(SelectedFramePlanError::InvalidExponentInput { block: 0, lane: 0 });
+    if let MainExponentSyntax::FrameCodes(codes) = main_exponent_syntax {
+        if codes.iter().any(|code| *code > 31) {
+            return Err(SelectedFramePlanError::InvalidExponentInput { block: 0, lane: 0 });
+        }
     }
 
     for (block_index, (coefficients, exponent_plan)) in coefficients_by_block
@@ -1379,7 +1379,7 @@ enum BuildError {
     PrefixCursorMismatch,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
     use crate::analysis::input_history::{INPUT_HISTORY_BLOCK_SAMPLES, InputHistory};

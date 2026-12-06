@@ -458,7 +458,7 @@ pub fn stage_integrity_after_f12(
         .map_err(F14kSourceBridgeError::IntegrityOwner)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
     use jocforge_domain::integrity::keyless_checksum::validate_keyless_provider;

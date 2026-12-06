@@ -175,7 +175,7 @@ fn classifier_code(value: i8) -> Option<u8> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{
         ID14_ROW_STRIDE_BYTES, Id14NormalizedWord, Id14RowCount, Id14RowNormalizationError,
