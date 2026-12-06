@@ -6,6 +6,8 @@ Install Rust and Cargo, then install the CLI:
 cargo install jocforge --locked
 ```
 
+[Install from crates.io](crates-io.md) also covers `cargo add jocforge` and the five published crates.
+
 Or build this repository:
 
 ```sh
