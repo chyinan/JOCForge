@@ -5,8 +5,8 @@ use super::{
     crc16::eac3_crc16,
     keyless_checksum::{
         EmdfProtectionBitRange, EmdfProtectionSource, IntegritySha256, KeylessIntegrityProvider,
-        KeylessProviderError,
-        ProtectedEmdfContainer, crc8_smbus, crc32_iso_hdlc, sha256, validate_keyless_provider,
+        KeylessProviderError, ProtectedEmdfContainer, crc8_smbus, crc32_iso_hdlc, sha256,
+        validate_keyless_provider,
     },
 };
 use crate::{
@@ -119,11 +119,7 @@ pub struct Flat7xIntegrityPairRatePlan {
 /// The keyless profile is recomputed from the container body. Caller-supplied
 /// slots cannot be recomputed, so the record is checked against its own bytes
 /// instead; a corrupted or mislabelled record still fails.
-fn slots_agree(
-    container: &ProtectedEmdfContainer,
-    primary_crc32: u32,
-    secondary_crc8: u8,
-) -> bool {
+fn slots_agree(container: &ProtectedEmdfContainer, primary_crc32: u32, secondary_crc8: u8) -> bool {
     match container.source() {
         EmdfProtectionSource::KeylessChecksums => {
             container.primary_crc32() == primary_crc32

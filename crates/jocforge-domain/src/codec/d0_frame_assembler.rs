@@ -1102,8 +1102,10 @@ fn assemble_flat7x_d0_frame_bits_inner(
                 crate::codec::frame_seal_hook::BitRange::new(end.saturating_sub(1), end);
         }
         let skip_span = layout.block_two_skip_field().bit_span();
-        skip_ranges[2] =
-            crate::codec::frame_seal_hook::BitRange::new(skip_span.start_bit(), skip_span.end_bit());
+        skip_ranges[2] = crate::codec::frame_seal_hook::BitRange::new(
+            skip_span.start_bit(),
+            skip_span.end_bit(),
+        );
         let bsi_end = layout.bsi_span().end_bit();
         let seal_layout = crate::codec::frame_seal_hook::FrameLayout {
             bsi_end_bit: bsi_end,

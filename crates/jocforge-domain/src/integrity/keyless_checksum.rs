@@ -140,8 +140,12 @@ impl ProtectedEmdfContainer {
     ) -> Result<Self, EmdfProtectionError> {
         write_msb_bits(&mut self.bytes, self.primary_range, u64::from(primary_slot))
             .ok_or(EmdfProtectionError::SlotRange)?;
-        write_msb_bits(&mut self.bytes, self.secondary_range, u64::from(secondary_slot))
-            .ok_or(EmdfProtectionError::SlotRange)?;
+        write_msb_bits(
+            &mut self.bytes,
+            self.secondary_range,
+            u64::from(secondary_slot),
+        )
+        .ok_or(EmdfProtectionError::SlotRange)?;
         self.primary_crc32 = primary_slot;
         self.secondary_crc8 = secondary_slot;
         self.source = EmdfProtectionSource::SuppliedSlots;
