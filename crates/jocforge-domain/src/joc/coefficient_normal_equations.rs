@@ -7,7 +7,47 @@ const SLOT_COUNT: usize = 48;
 const BIN_COUNT: usize = 64;
 const COMPONENT_COUNT: usize = 2;
 const BAND_COUNT: usize = 12;
-const BAND_BOUNDARIES: [usize; BAND_COUNT + 1] = [0, 1, 2, 3, 4, 6, 8, 11, 14, 18, 23, 35, 64];
+
+/// A-JOC parameter band to QMF subband boundaries, one row per ajoc_num_bands.
+///
+/// Derived from ETSI TS 103 190-2 Table 28 ("A-JOC parameter band to QMF
+/// subband mapping"), which maps each of the 64 QMF subbands to a parameter
+/// band for every legal ajoc_num_bands value. Each row lists the first subband
+/// of every parameter band and closes with the 64-subband limit, so a row for
+/// N bands holds N + 1 entries.
+///
+/// The active encode uses the twelve-band row; the others are recorded so the
+/// mapping does not have to be re-derived from the specification.
+pub const PARAMETER_BAND_BOUNDARIES: [[usize; 24]; 8] = [
+    // 23 bands, padded to the widest row.
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 23, 26, 30, 35, 41, 48, 64],
+    // 15 bands.
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 14, 18, 23, 35, 64, 0, 0, 0, 0, 0, 0, 0, 0],
+    // 12 bands.
+    [0, 1, 2, 3, 4, 6, 8, 11, 14, 18, 23, 35, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    // 9 bands.
+    [0, 1, 2, 3, 5, 7, 9, 14, 23, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    // 7 bands.
+    [0, 1, 2, 4, 8, 14, 23, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    // 5 bands.
+    [0, 1, 3, 9, 23, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    // 3 bands.
+    [0, 3, 14, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    // 1 band.
+    [0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+/// The twelve-band row, taken from the table above so the two cannot drift.
+const BAND_BOUNDARIES: [usize; BAND_COUNT + 1] = {
+    let row = PARAMETER_BAND_BOUNDARIES[2];
+    let mut out = [0_usize; BAND_COUNT + 1];
+    let mut index = 0;
+    while index < BAND_COUNT + 1 {
+        out[index] = row[index];
+        index += 1;
+    }
+    out
+};
 const ZERO_BITS: u32 = 0x0000_0000;
 const GRAM_DIAGONAL_TINY_BITS: u32 = 0x1e3c_e508;
 
