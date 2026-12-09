@@ -1087,6 +1087,36 @@ fn assemble_flat7x_d0_frame_bits_inner(
         });
     }
 
+    // Offer the finished dependent frame to the external seal hook before CRC2
+    // is computed, so a patch is covered by the frame checksum.
+    if std::env::var_os("JOC_D0_SEAL").is_some() {
+        let container = block_two_input.skip_fields[0]
+            .source_receipt
+            .complete_emdf_container();
+        // Every audio block reports a one-bit control range at the end of its
+        // leading span; block two reports its skip field instead.
+        let mut skip_ranges = [crate::codec::frame_seal_hook::BitRange::new(0, 0); 6];
+        for (index, block) in layout.audio_blocks().into_iter().enumerate() {
+            let end = block.leading_audio_span().end_bit();
+            skip_ranges[index] =
+                crate::codec::frame_seal_hook::BitRange::new(end.saturating_sub(1), end);
+        }
+        let skip_span = layout.block_two_skip_field().bit_span();
+        skip_ranges[2] =
+            crate::codec::frame_seal_hook::BitRange::new(skip_span.start_bit(), skip_span.end_bit());
+        let bsi_end = layout.bsi_span().end_bit();
+        let seal_layout = crate::codec::frame_seal_hook::FrameLayout {
+            bsi_end_bit: bsi_end,
+            mixing_end_bit: bsi_end.saturating_sub(23),
+            controls_mask_start_bit: bsi_end + 5,
+            skip_ranges,
+            container_start_bit: Some(skip_span.start_bit() + 10),
+            container_len_bytes: u16::try_from(container.len()).unwrap_or(0),
+            body_end_bit: crc2_start_bit,
+            aux_start_bit: layout.total_frame_span_bits(),
+        };
+        crate::codec::frame_seal_hook::apply(&mut staging, &seal_layout);
+    }
     let crc2_value = eac3_crc16(&staging[D0_CRC2_COVERAGE_START_BYTE..crc2_start_byte]);
     let crc2_end_bit = {
         let mut crc_writer =

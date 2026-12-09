@@ -49,6 +49,8 @@ pub struct FrameLayout {
     pub container_len_bytes: u16,
     /// Bit just past the last audio block, where tail padding begins.
     pub body_end_bit: u32,
+    /// First bit of the trailing auxiliary-bit region.
+    pub aux_start_bit: u32,
 }
 
 /// External consumer that may patch one completed access unit.
@@ -107,6 +109,7 @@ mod tests {
             container_start_bit: None,
             container_len_bytes: 0,
             body_end_bit: 32_000,
+            aux_start_bit: 31_800,
         };
         apply(&mut frame, &layout);
         assert_eq!(frame, [0_u8; 8]);

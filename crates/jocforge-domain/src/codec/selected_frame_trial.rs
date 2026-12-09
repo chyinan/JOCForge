@@ -1022,6 +1022,7 @@ fn write_frame_body(
             container_start_bit: emdf_container_start.map(FrameBitCursor::bit_offset),
             container_len_bytes: 0,
             body_end_bit: writer.cursor().bit_offset(),
+            aux_start_bit: writer.cursor().bit_offset(),
         },
     })
 }
