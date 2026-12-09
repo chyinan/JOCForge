@@ -4,7 +4,8 @@
 use super::{
     crc16::eac3_crc16,
     keyless_checksum::{
-        EmdfProtectionBitRange, IntegritySha256, KeylessIntegrityProvider, KeylessProviderError,
+        EmdfProtectionBitRange, EmdfProtectionSource, IntegritySha256, KeylessIntegrityProvider,
+        KeylessProviderError,
         ProtectedEmdfContainer, crc8_smbus, crc32_iso_hdlc, sha256, validate_keyless_provider,
     },
 };
@@ -111,6 +112,25 @@ pub struct Flat7xI0D0F12PairInput<'a> {
 pub struct Flat7xIntegrityPairRatePlan {
     independent_i0_rate: crate::profile::CodecRateProfile,
     dependent_d0_rate: crate::profile::CodecRateProfile,
+}
+
+/// Checks the recorded protection slots against what this container can prove.
+///
+/// The keyless profile is recomputed from the container body. Caller-supplied
+/// slots cannot be recomputed, so the record is checked against its own bytes
+/// instead; a corrupted or mislabelled record still fails.
+fn slots_agree(
+    container: &ProtectedEmdfContainer,
+    primary_crc32: u32,
+    secondary_crc8: u8,
+) -> bool {
+    match container.source() {
+        EmdfProtectionSource::KeylessChecksums => {
+            container.primary_crc32() == primary_crc32
+                && container.secondary_crc8() == secondary_crc8
+        }
+        EmdfProtectionSource::SuppliedSlots => container.slots_match_bytes(),
+    }
 }
 
 impl Flat7xIntegrityPairRatePlan {
@@ -1161,8 +1181,7 @@ impl IntegrityProgrammeOwner {
                 if protected_bytes.len() != zero_slot_container.len()
                     || protected_container.input_sha256() != sha256(zero_slot_container)
                     || protected_container.output_sha256() != sha256(protected_bytes)
-                    || protected_container.primary_crc32() != primary_crc32
-                    || protected_container.secondary_crc8() != secondary_crc8
+                    || !slots_agree(protected_container, primary_crc32, secondary_crc8)
                 {
                     return Err(IntegrityError::new(IntegrityErrorCode::ChecksumSlots));
                 }
@@ -1365,8 +1384,7 @@ impl IntegrityProgrammeOwner {
         let secondary_crc8 = crc8_smbus(&primary_crc32.to_be_bytes());
         if protected_container.input_sha256() != sha256(zero_slot_container)
             || protected_container.output_sha256() != sha256(protected_container.bytes())
-            || protected_container.primary_crc32() != primary_crc32
-            || protected_container.secondary_crc8() != secondary_crc8
+            || !slots_agree(protected_container, primary_crc32, secondary_crc8)
             || !frame_contains_payload_at_cursor(
                 input.d0_frame,
                 input.d0_emdf_container_start,

@@ -72,6 +72,20 @@ impl EmdfProtectionBitRange {
     }
 }
 
+/// Where the two protection slot values came from.
+///
+/// The engine derives the keyless profile's values from the container body, so
+/// it can recompute them at any time. A caller that supplies its own
+/// authenticator produces values the engine cannot re-derive; those are checked
+/// against the bytes instead.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EmdfProtectionSource {
+    /// The engine computed the slots from the container body.
+    KeylessChecksums,
+    /// The caller supplied the slots and the engine cannot recompute them.
+    SuppliedSlots,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProtectedEmdfContainer {
     bytes: Vec<u8>,
@@ -81,6 +95,7 @@ pub struct ProtectedEmdfContainer {
     secondary_crc8: u8,
     input_sha256: IntegritySha256,
     output_sha256: IntegritySha256,
+    source: EmdfProtectionSource,
 }
 
 impl ProtectedEmdfContainer {
@@ -94,6 +109,44 @@ impl ProtectedEmdfContainer {
 
     pub const fn secondary_range(&self) -> EmdfProtectionBitRange {
         self.secondary_range
+    }
+
+    /// Reports whether the recorded slot values are the ones in the bytes.
+    ///
+    /// This is the check available for caller-supplied slots, where the engine
+    /// cannot recompute the values but can still prove the record is honest
+    /// about what it holds.
+    pub fn slots_match_bytes(&self) -> bool {
+        read_msb_bits(&self.bytes, self.primary_range) == Some(u64::from(self.primary_crc32))
+            && read_msb_bits(&self.bytes, self.secondary_range)
+                == Some(u64::from(self.secondary_crc8))
+    }
+
+    /// Where the protection slot values came from.
+    pub const fn source(&self) -> EmdfProtectionSource {
+        self.source
+    }
+
+    /// Replaces the protection slots with caller-supplied values.
+    ///
+    /// Used when the authenticator is produced outside the engine, for example a
+    /// vendor scheme whose key the engine must not hold. The container has
+    /// already been validated and shaped by [`protect_emdf_container`], so this
+    /// only rewrites the two slots and refreshes the recorded output hash.
+    pub fn with_supplied_slots(
+        mut self,
+        primary_slot: u32,
+        secondary_slot: u8,
+    ) -> Result<Self, EmdfProtectionError> {
+        write_msb_bits(&mut self.bytes, self.primary_range, u64::from(primary_slot))
+            .ok_or(EmdfProtectionError::SlotRange)?;
+        write_msb_bits(&mut self.bytes, self.secondary_range, u64::from(secondary_slot))
+            .ok_or(EmdfProtectionError::SlotRange)?;
+        self.primary_crc32 = primary_slot;
+        self.secondary_crc8 = secondary_slot;
+        self.source = EmdfProtectionSource::SuppliedSlots;
+        self.output_sha256 = sha256(&self.bytes);
+        Ok(self)
     }
 
     pub const fn primary_crc32(&self) -> u32 {
@@ -244,6 +297,7 @@ pub fn protect_emdf_container(
         secondary_crc8,
         input_sha256,
         output_sha256,
+        source: EmdfProtectionSource::KeylessChecksums,
     })
 }
 
