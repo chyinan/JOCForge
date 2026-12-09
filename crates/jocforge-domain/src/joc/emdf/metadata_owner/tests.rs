@@ -374,6 +374,7 @@ fn receipt_gate_crc_valid_frame(frame_bytes: usize, marker: u8) -> Vec<u8> {
 fn receipt_gate_sequence(
     source_generation: u64,
     container_bytes: usize,
+    d0_container: &[u8],
 ) -> crate::profile::Flat7xAuByteSequenceCandidate {
     use crate::profile::{
         D0EmdfSkipFieldExtent, D0FrameExtent, Flat7xAuCandidate, Flat7xI0D0TargetPlan,
@@ -396,7 +397,13 @@ fn receipt_gate_sequence(
     let validated =
         validate_flat7x_au_candidate(Flat7xI0D0TargetPlan::approved_contract(), candidate).unwrap();
     let i0 = receipt_gate_crc_valid_frame(2_560, 0x31);
-    let d0 = receipt_gate_crc_valid_frame(4_096, 0x72);
+    // The D0 receipts report the EMDF container at bit 512, so the frame must carry it there.
+    let mut d0 = receipt_gate_crc_valid_frame(4_096, 0x72);
+    d0[64..64 + d0_container.len()].copy_from_slice(d0_container);
+    let crc_offset = d0.len() - 2;
+    let crc = crate::integrity::crc16::eac3_crc16(&d0[2..crc_offset]);
+    d0[crc_offset..].copy_from_slice(&crc.to_be_bytes());
+    assert_eq!(crate::integrity::crc16::eac3_crc16(&d0[2..]), 0);
     compose_flat7x_au_byte_sequence(&validated, &i0, &d0).unwrap()
 }
 
@@ -472,7 +479,7 @@ fn flat7x_receipt_gate_fixture(
     let generation = pair["f15_candidate"]["i0_source_generation_label"]
         .as_u64()
         .unwrap();
-    let sequence = receipt_gate_sequence(generation, 16);
+    let sequence = receipt_gate_sequence(generation, 16, &protected_bytes);
     let bytes = sequence.bytes();
     let i0_frame = &bytes[..2_560];
     let d0_frame = &bytes[2_560..];

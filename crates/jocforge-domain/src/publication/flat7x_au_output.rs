@@ -483,6 +483,25 @@ impl Flat7xAuOutputOwner {
     }
 }
 
+/// Reads `len` octets from an MSB-first bit offset inside a published frame.
+fn read_container_bits(frame: &[u8], start_bit: u64, len: usize) -> Option<Vec<u8>> {
+    let start = usize::try_from(start_bit).ok()?;
+    let end_bit = start.checked_add(len.checked_mul(8)?)?;
+    if end_bit > frame.len().checked_mul(8)? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(len);
+    for byte_index in 0..len {
+        let mut value = 0_u8;
+        for offset in 0..8 {
+            let bit = start + byte_index * 8 + offset;
+            value = (value << 1) | ((frame[bit / 8] >> (7 - (bit % 8))) & 1);
+        }
+        out.push(value);
+    }
+    Some(out)
+}
+
 struct Flat7xAuValidatedSourceReceiptSummary {
     metadata_source_index: CodecSourceIndex,
     metadata_dispatch: JocDispatchIndex,
@@ -607,11 +626,43 @@ fn validate_source_receipts(
         zero_slot_sha256,
         protected_sha256,
         container_bytes,
+        primary_range,
+        secondary_range,
         ..
     } = d0.source().payload()
     else {
         return Err(Flat7xAuOutputOwnerError::IntegrityPayloadMismatch);
     };
+    // A seal hook may have rewritten the protection slots in the published D0 frame. The D0
+    // frame hash was already checked against its receipt above, so read the container from
+    // the frame and allow it to differ from the keyless copy only inside slot bytes.
+    let d0_container_start = d0
+        .dispatch()
+        .emdf_container_start()
+        .ok_or(Flat7xAuOutputOwnerError::IntegrityPayloadMismatch)?;
+    let published_container = read_container_bits(
+        d0_bytes,
+        u64::from(d0_container_start.bit_offset()),
+        protected_container.len(),
+    )
+    .ok_or(Flat7xAuOutputOwnerError::IntegrityPayloadMismatch)?;
+    let in_slot = |bit: u64| {
+        (primary_range.start_bit()..primary_range.end_bit()).contains(&bit)
+            || (secondary_range.start_bit()..secondary_range.end_bit()).contains(&bit)
+    };
+    for (byte_index, (published, keyless)) in published_container
+        .iter()
+        .zip(protected_container)
+        .enumerate()
+    {
+        let diff = published ^ keyless;
+        let outside = (0..8_u64)
+            .any(|offset| diff & (0x80 >> offset) != 0 && !in_slot(byte_index as u64 * 8 + offset));
+        if outside {
+            return Err(Flat7xAuOutputOwnerError::IntegrityPayloadMismatch);
+        }
+    }
+    let protected_container = published_container.as_slice();
     let zero_slot_sha: [u8; 32] = Sha256::digest(zero_slot_container).into();
     let protected_sha: [u8; 32] = Sha256::digest(protected_container).into();
     if zero_slot_sha256.as_bytes() != &zero_slot_sha

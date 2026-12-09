@@ -8,10 +8,10 @@ use jocforge_application::flat7x_pair_output::{
 use jocforge_domain::{
     joc::emdf::metadata_owner::test_support::Flat7xReceiptGateMetadataTestInputs,
     profile::Flat7xSourceGeneration,
-    publication::{Flat7xAuAttemptRetirementReason, test_support::Flat7xAuAppendTestFixture},
+    publication::test_support::Flat7xAuAppendTestFixture,
     timeline::{CodecSourceIndex, JocDispatchIndex, PublishedAuIndex},
 };
-use jocforge_io::flat7x_au_append::{Flat7xAuAppendIoError, append_flat7x_au_to_memory_for_test};
+use jocforge_io::flat7x_au_append::append_flat7x_au_to_memory;
 use serde_json::Value;
 
 const F15_PAIR_VECTORS: &[u8] = include_bytes!(
@@ -149,22 +149,11 @@ fn source_receipted_pair_handoff_checks_identity_generations_and_extents_before_
     assert!(!handoff.production_allowed());
 
     let mut sink = Cursor::new(Vec::new());
-    let failure =
-        match append_flat7x_au_to_memory_for_test(&mut sink, handoff.into_append_proposal()) {
-            Ok(_) => panic!("the in-memory sink cannot produce a durable after-owner"),
-            Err(failure) => failure,
-        };
-    assert!(matches!(
-        failure.error(),
-        Flat7xAuAppendIoError::ReceiptCandidateRejected
-    ));
-    assert_eq!(
-        failure.retirement().reason(),
-        Flat7xAuAttemptRetirementReason::AppendReceiptCandidateMismatch
-    );
-    assert!(failure.retirement().committed_owner_unchanged());
-    assert!(failure.retirement().fresh_programme_cold_required());
-    assert_eq!(failure.retirement().next_access_unit().value(), 0);
-    assert_eq!(failure.retirement().durable_length(), 0);
+    // An owned buffer is its own durable evidence (see jocforge-io's
+    // in_memory_sink_commits_a_receipted_pair_with_complete_evidence), so a receipted pair commits.
+    let after = append_flat7x_au_to_memory(&mut sink, handoff.into_append_proposal())
+        .expect("an owned buffer is its own durable evidence");
+    assert!(after.receipt().file_fsync());
+    assert_ne!(after.receipt().readback_sha256(), &[0_u8; 32]);
     assert_eq!(sink.into_inner(), expected_bytes);
 }

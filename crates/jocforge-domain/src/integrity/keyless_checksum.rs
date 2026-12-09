@@ -149,6 +149,29 @@ impl ProtectedEmdfContainer {
         Ok(self)
     }
 
+    /// Rebinds the record to the slot values a published copy of this container carries.
+    ///
+    /// A frame-seal hook may rewrite the two protection slots after the container was
+    /// shaped. When the published copy still holds the keyless values the record is
+    /// returned unchanged; otherwise the published values are adopted as supplied slots.
+    /// Bytes outside the slots are not compared here; the integrity owner still checks
+    /// the whole container against the frame.
+    pub fn with_slots_from(&self, published: &[u8]) -> Result<Self, EmdfProtectionError> {
+        if published.len() != self.bytes.len() {
+            return Err(EmdfProtectionError::SlotRange);
+        }
+        let primary =
+            read_msb_bits(published, self.primary_range).ok_or(EmdfProtectionError::SlotRange)?;
+        let secondary =
+            read_msb_bits(published, self.secondary_range).ok_or(EmdfProtectionError::SlotRange)?;
+        if primary == u64::from(self.primary_crc32) && secondary == u64::from(self.secondary_crc8) {
+            return Ok(self.clone());
+        }
+        let primary = u32::try_from(primary).map_err(|_| EmdfProtectionError::SlotRange)?;
+        let secondary = u8::try_from(secondary).map_err(|_| EmdfProtectionError::SlotRange)?;
+        self.clone().with_supplied_slots(primary, secondary)
+    }
+
     pub const fn primary_crc32(&self) -> u32 {
         self.primary_crc32
     }

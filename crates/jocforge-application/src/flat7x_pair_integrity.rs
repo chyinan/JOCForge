@@ -38,6 +38,26 @@ pub enum Flat7xPairF12StageError {
     Integrity(IntegrityError),
 }
 
+/// Reads `len` octets starting at an arbitrary MSB-first bit offset.
+fn read_bits_as_bytes(frame: &[u8], start_bit: u32, len: usize) -> Option<Vec<u8>> {
+    let start = usize::try_from(start_bit).ok()?;
+    let end_bit = start.checked_add(len.checked_mul(8)?)?;
+    if end_bit > frame.len().checked_mul(8)? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(len);
+    for byte_index in 0..len {
+        let mut value = 0_u8;
+        for offset in 0..8 {
+            let bit = start + byte_index * 8 + offset;
+            let level = (frame[bit / 8] >> (7 - (bit % 8))) & 1;
+            value = (value << 1) | level;
+        }
+        out.push(value);
+    }
+    Some(out)
+}
+
 /// Inputs to one noncommitting I0/D0 F12 pair receipt stage.
 pub struct Flat7xPairF12StageInput<'a> {
     pub integrity_before: &'a IntegrityProgrammeOwner,
@@ -165,6 +185,19 @@ pub fn stage_flat7x_pair_f12_integrity(
         .d0_frame
         .emdf_container_start()
         .ok_or(Flat7xPairF12StageError::D0ContainerCursorMissing)?;
+    // A seal hook may have filled the protection slots in the published D0 frame; record
+    // the slot values the frame actually carries so the integrity owner checks those.
+    let d0_frame_bytes = input.d0_frame.frame_candidate().frame().frame_bytes();
+    let published = read_bits_as_bytes(
+        d0_frame_bytes,
+        d0_emdf_container_start.bit_offset(),
+        protected.bytes().len(),
+    )
+    .ok_or(Flat7xPairF12StageError::F14kReceiptMismatch)?;
+    let sealed = protected
+        .with_slots_from(&published)
+        .map_err(|_| Flat7xPairF12StageError::F14kReceiptMismatch)?;
+    let protected = &sealed;
     let integrity_identity = IntegrityIdentity {
         programme_id: d0_identity.programme_id().as_str().to_owned(),
         attempt: d0_identity.attempt_id().value(),

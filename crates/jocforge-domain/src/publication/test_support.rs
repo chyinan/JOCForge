@@ -66,7 +66,14 @@ impl Flat7xAuAppendTestFixture {
         let attempt = identity["attempt"].as_u64().unwrap();
 
         let i0_frame = crc_valid_frame(2_560, 0x31);
-        let d0_frame = crc_valid_frame(4_096, 0x72);
+        // The D0 receipts report the EMDF container at bit 512, so the frame must carry it there.
+        let mut d0_frame = crc_valid_frame(4_096, 0x72);
+        let container = protected_container.bytes();
+        d0_frame[64..64 + container.len()].copy_from_slice(container);
+        let crc_offset = d0_frame.len() - 2;
+        let crc = eac3_crc16(&d0_frame[2..crc_offset]);
+        d0_frame[crc_offset..].copy_from_slice(&crc.to_be_bytes());
+        assert_eq!(eac3_crc16(&d0_frame[2..]), 0);
         let shared_identity = IntegrityIdentity {
             programme_id: programme_id.to_owned(),
             attempt,
