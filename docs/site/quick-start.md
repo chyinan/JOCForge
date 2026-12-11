@@ -62,7 +62,7 @@ Supported sample formats are signed 16-bit, packed 24-bit, signed 32-bit and 32-
 
 For raw PCM or WAVE with a zero or absent speaker mask, `--channel-layout` selects the default slot order below. A nonzero WAVE speaker mask declares the physical slots in ascending bit order. To declare another physical order, supply all roles in sequence, for example `--channel-order FL,FR,FC,LFE,BL,BR,SL,SR,TFL,TFR,TBL,TBR` for a 7.1.4 file with back channels before sides. When a nonzero mask is present, it must agree with every explicit slot.
 
-A WAVE speaker mask or a complete explicit `--channel-order` that uniquely identifies a supported layout lets you omit `--channel-layout`. The file path measures programme loudness in a first pass (BS.1770-4, dialogue detection off). Use `--line-mode-drc-profile` and `--rf-mode-drc-profile` to select the two DRC profiles separately.
+For WAVE input, you can omit `--channel-layout` if a nonzero speaker mask or a complete `--channel-order` uniquely identifies a supported layout. Raw PCM always requires `--channel-layout`, even with a complete `--channel-order`. The file path measures programme loudness in a first pass (BS.1770-4, dialogue detection off). Use `--line-mode-drc-profile` and `--rf-mode-drc-profile` to select the two DRC profiles separately.
 
 | Layout | Default slots after FL,FR,FC,LFE,SL,SR |
 |---|---|
