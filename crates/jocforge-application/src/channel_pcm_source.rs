@@ -61,7 +61,10 @@ use jocforge_domain::{
 };
 pub use jocforge_domain::{
     meter::prepared_job_identity::{PreparedInputResourceIdentity, PreparedPcmProvenance},
-    spatial::{fixed_channel_renderer::FixedChannelRenderer, post_window_fanout::CallbackPhase},
+    spatial::{
+        fixed_channel_renderer::{FixedChannelInputIdentity, FixedChannelRenderer},
+        post_window_fanout::CallbackPhase,
+    },
     timeline::{
         AdmSampleCount, PCM_CODEC_DELAY_SAMPLES, PcmPresentationTiming, pcm_programme_counts,
         programme_counts,
@@ -125,8 +128,31 @@ impl ChannelPcmSources {
         {
             return Err("PCM codec or measurement admission mismatch".into());
         }
-        let source_count = output.output_configuration().expected_sources();
-        let providers = plan.source_providers();
+        Self::from_programme_metadata(
+            identity,
+            profile,
+            objects,
+            Some(output.output_configuration().expected_sources()),
+            plan.source_providers(),
+            dynamics,
+            id1.into(),
+        )
+    }
+
+    fn from_programme_metadata(
+        identity: Arc<PreparedJobInputIdentity>,
+        profile: ResolvedEncodingProfile,
+        objects: JocObjectCount,
+        source_count: Option<u64>,
+        providers: AdmittedSourceProviders<'_>,
+        dynamics: NoneDrcOwnerRoot,
+        id1: jocforge_domain::joc::emdf::id1_configuration::Id1ProgrammeConfiguration,
+    ) -> Result<Self, String> {
+        let programme = id1.programme_id().clone();
+        let attempt = id1.attempt();
+        let profiles = identity
+            .pcm_drc_profiles()
+            .ok_or("fixed PCM DRC selection missing")?;
         let metadata_provider = providers.metadata_owner();
         let metadata = MetadataOwner::new_for_profile(
             id1,
