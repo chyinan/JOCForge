@@ -4,6 +4,7 @@
 pub mod adm_file_storage_map;
 pub mod adm_object_events;
 pub mod bed_channel_join;
+pub mod channel_scene;
 mod current_features_provider;
 pub mod dbmd_sections;
 pub mod frame_channel_count;

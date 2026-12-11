@@ -3,6 +3,7 @@
 //! F04 assembly and enclosing-owner composition remain deferred.
 
 pub mod bed_source_points;
+pub use spatial_audio_state::fixed_channel_renderer;
 pub mod candidate_selector;
 pub mod component_parameters_provider;
 #[allow(dead_code)]

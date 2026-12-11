@@ -28,6 +28,7 @@ pub(crate) mod component_stage;
 pub(crate) mod descriptor_control;
 pub(crate) mod direct_lfe;
 pub(crate) mod fitting_mode0;
+pub mod fixed_channel_renderer;
 pub(crate) mod receiver_mode1;
 pub(crate) mod spatial_audio_composer;
 pub(crate) mod spatial_audio_receiver;

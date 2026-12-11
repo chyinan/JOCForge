@@ -178,93 +178,29 @@ pub(in crate::spatial) fn stage_spatial_audio_callback(
             let attempt_binding =
                 attempt_binding.ok_or(SpatialAudioCompositionError::TargetLineage)?;
             let providers = providers.ok_or(SpatialAudioCompositionError::ProviderMissing)?;
-            let functional_lineage = providers.functional.receipt().validated_manifest_lineage();
-            let selected_manifest_sha256 = functional_lineage
-                .approved_source_manifest_sha256()
-                .ok_or(SpatialAudioCompositionError::ProviderMissing)?;
-            let validated_manifest_sha256 = functional_lineage.manifest_sha256().to_hex();
             validate_ready_type10(&parent, &packet, &receipt, receiver_before_generation)?;
-            validate_target_receipt(
-                &parent,
-                target_receipt,
-                attempt_binding,
-                u64::from(receiver_before_generation),
-            )?;
-
             let type10_values: Vec<f32> = packet
                 .payload()
                 .iter()
                 .map(|sample| sample.value())
                 .collect();
-            let target_words = target_receipt.target_words();
-            let target_values: [f32; TARGET_VALUES] = target_words.map(f32::from_bits);
-            let receiver_generation_after = ReceiverCallbackCount::new(
-                u64::from(receiver_before_generation)
-                    .checked_add(1)
-                    .ok_or(SpatialAudioCompositionError::State)?,
-            );
-            let receiver_before = machine.committed.root.receiver_state.as_ref();
-            let receiver = stage_spatial_audio_receiver(SpatialAudioReceiverStageInput {
-                parent: &parent,
-                phase,
-                receiver_callback_count_before: machine.committed.root.receiver_callback_count,
-                before: receiver_before.clone(),
-                type10: Type10ReceiverInput::from_assembly(
-                    &parent,
-                    phase,
-                    packet.callback_index(),
-                    receiver_generation_after,
-                    receipt.component_origin_generation(),
-                    receipt
-                        .lfe_origin_generation()
-                        .ok_or(SpatialAudioCompositionError::Type10Lineage)?,
-                    &type10_values,
-                ),
-                target_updates: Some(TargetUpdatesReceipt::from_reader_receipt(
-                    &parent,
-                    phase,
-                    target_receipt.callback_generation(),
-                    receiver_generation_after,
-                    &TargetUpdatesLineage {
-                        reader_invocation: target_receipt.reader_invocation(),
-                        history_producer_generations: *target_receipt
-                            .history_producer_generations(),
-                        state_before_sha256: *target_receipt.state_before_sha256(),
-                        state_after_sha256: *target_receipt.state_after_sha256(),
-                        target_sha256: *target_receipt.target_sha256(),
-                        semantic_sha256: *target_receipt.semantic_sha256(),
-                        target_words,
-                    },
-                    &target_values,
-                )),
-                providers: SpatialAudioReceiverProviderInput {
-                    functional: Some(providers.functional),
-                    blend: Some(providers.blend),
-                    fft: Some(providers.fft),
-                    descriptor: Some(providers.descriptor),
-                    validated_manifest_sha256: Some(&validated_manifest_sha256),
-                    selected_manifest_sha256: Some(selected_manifest_sha256),
-                },
-            })
-            .map_err(SpatialAudioCompositionError::Receiver)?;
-            let fitting = stage_mode0_fitting_from_receiver(
-                &parent,
-                &machine.committed.root.fitting_qmf_state,
-                receiver_before,
-                &receiver,
-                Mode0FittingProviderInput::Ready {
-                    functional: providers.functional,
-                    fft: providers.fft,
-                    descriptor: providers.descriptor,
-                },
-            )
-            .map_err(SpatialAudioCompositionError::Fitting)?;
             let SelectedJocQmfProposal {
                 projection,
                 receiver_after,
                 fitting_after,
-            } = assemble_selected_joc_qmf(receiver, fitting)
-                .map_err(SpatialAudioCompositionError::Fitting)?;
+            } = project_receiver_rows(
+                machine,
+                &parent,
+                phase,
+                receipt.component_origin_generation(),
+                receipt
+                    .lfe_origin_generation()
+                    .ok_or(SpatialAudioCompositionError::Type10Lineage)?,
+                &type10_values,
+                target_receipt,
+                attempt_binding,
+                providers,
+            )?;
             let after = materialize_after(
                 machine,
                 parent,
@@ -283,6 +219,100 @@ pub(in crate::spatial) fn stage_spatial_audio_callback(
         }
         _ => Err(SpatialAudioCompositionError::CallbackOrder),
     }
+}
+
+/// Feeds one physical LFE row and fifteen target components through the shared receiver and fitter.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn project_receiver_rows(
+    machine: &SpatialAudioMachine,
+    parent: &SpatialAudioJoinMetadata,
+    phase: CallbackPhase,
+    component_generation: FrontendCallbackIndex,
+    lfe_generation: FrontendCallbackIndex,
+    type10_values: &[f32],
+    target_receipt: &ReaderTargetUpdateReceipt,
+    attempt_binding: ReaderAttemptBinding,
+    providers: SpatialAudioJocProviders<'_>,
+) -> Result<SelectedJocQmfProposal, SpatialAudioCompositionError> {
+    machine.validate_join(parent)?;
+    let receiver_before_generation = parent
+        .callback_index()
+        .value()
+        .checked_sub(2)
+        .ok_or(SpatialAudioCompositionError::CallbackOrder)?;
+    let functional_lineage = providers.functional.receipt().validated_manifest_lineage();
+    let selected_manifest_sha256 = functional_lineage
+        .approved_source_manifest_sha256()
+        .ok_or(SpatialAudioCompositionError::ProviderMissing)?;
+    let validated_manifest_sha256 = functional_lineage.manifest_sha256().to_hex();
+    validate_target_receipt(
+        parent,
+        target_receipt,
+        attempt_binding,
+        u64::from(receiver_before_generation),
+    )?;
+
+    let target_words = target_receipt.target_words();
+    let target_values: [f32; TARGET_VALUES] = target_words.map(f32::from_bits);
+    let receiver_generation_after = ReceiverCallbackCount::new(
+        u64::from(receiver_before_generation)
+            .checked_add(1)
+            .ok_or(SpatialAudioCompositionError::State)?,
+    );
+    let receiver_before = machine.committed.root.receiver_state.as_ref();
+    let receiver = stage_spatial_audio_receiver(SpatialAudioReceiverStageInput {
+        parent,
+        phase,
+        receiver_callback_count_before: machine.committed.root.receiver_callback_count,
+        before: receiver_before.clone(),
+        type10: Type10ReceiverInput::from_assembly(
+            parent,
+            phase,
+            parent.callback_index(),
+            receiver_generation_after,
+            component_generation,
+            lfe_generation,
+            type10_values,
+        ),
+        target_updates: Some(TargetUpdatesReceipt::from_reader_receipt(
+            parent,
+            phase,
+            target_receipt.callback_generation(),
+            receiver_generation_after,
+            &TargetUpdatesLineage {
+                reader_invocation: target_receipt.reader_invocation(),
+                history_producer_generations: *target_receipt.history_producer_generations(),
+                state_before_sha256: *target_receipt.state_before_sha256(),
+                state_after_sha256: *target_receipt.state_after_sha256(),
+                target_sha256: *target_receipt.target_sha256(),
+                semantic_sha256: *target_receipt.semantic_sha256(),
+                target_words,
+            },
+            &target_values,
+        )),
+        providers: SpatialAudioReceiverProviderInput {
+            functional: Some(providers.functional),
+            blend: Some(providers.blend),
+            fft: Some(providers.fft),
+            descriptor: Some(providers.descriptor),
+            validated_manifest_sha256: Some(&validated_manifest_sha256),
+            selected_manifest_sha256: Some(selected_manifest_sha256),
+        },
+    })
+    .map_err(SpatialAudioCompositionError::Receiver)?;
+    let fitting = stage_mode0_fitting_from_receiver(
+        parent,
+        &machine.committed.root.fitting_qmf_state,
+        receiver_before,
+        &receiver,
+        Mode0FittingProviderInput::Ready {
+            functional: providers.functional,
+            fft: providers.fft,
+            descriptor: providers.descriptor,
+        },
+    )
+    .map_err(SpatialAudioCompositionError::Fitting)?;
+    assemble_selected_joc_qmf(receiver, fitting).map_err(SpatialAudioCompositionError::Fitting)
 }
 
 fn type10_receipt(outcome: &Type10AssemblyOutcome) -> &Type10AssemblyReceipt {
