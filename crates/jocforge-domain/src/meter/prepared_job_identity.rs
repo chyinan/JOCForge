@@ -1,7 +1,12 @@
 // pattern: Functional Core
 //! Pure identity projection for one admitted prepared job input.
 
-use crate::frontend::job_configuration::{CustomDialnorm, SelectedInputKind};
+use crate::frontend::{
+    channel_scene::{CHANNEL_SCENE_SCHEMA, ChannelScene},
+    job_configuration::{CustomDialnorm, SelectedDrcProfile, SelectedInputKind},
+    pcm_format::{PcmContainer, PcmSampleFormat},
+};
+use sha2::{Digest, Sha256};
 
 /// Identity of the complete validated resource snapshot shared by meter and main.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,7 +118,7 @@ impl PreparedAdmGraphProvenance {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NormalizedJobConfigurationIdentity {
     config_sha256: [u8; 32],
-    job_xml_sha256: [u8; 32],
+    job_xml_sha256: Option<[u8; 32]>,
     selected_input_kind: SelectedInputKind,
     custom_dialnorm: Option<CustomDialnorm>,
 }
@@ -126,7 +131,7 @@ impl NormalizedJobConfigurationIdentity {
     ) -> Self {
         Self {
             config_sha256,
-            job_xml_sha256,
+            job_xml_sha256: Some(job_xml_sha256),
             selected_input_kind,
             custom_dialnorm: None,
         }
@@ -136,7 +141,7 @@ impl NormalizedJobConfigurationIdentity {
         self.config_sha256
     }
 
-    pub const fn job_xml_sha256(self) -> [u8; 32] {
+    pub const fn job_xml_sha256(self) -> Option<[u8; 32]> {
         self.job_xml_sha256
     }
 
@@ -161,10 +166,89 @@ impl NormalizedJobConfigurationIdentity {
 /// Structural identity failures in the projection derived from one admitted input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PreparedJobInputIdentityError {
+    InputKindMismatch,
+    InvalidPcmExtent,
+    InvalidPcmFormat,
     GraphResourceMismatch,
     ChunkIdentityMismatch,
     ChunkSpanOverflow,
     ChunkOutsideResource,
+}
+
+/// Declared interpretation of the exact resource bytes consumed by the offline PCM passes.
+#[derive(Clone, Debug)]
+pub struct PreparedPcmProvenance {
+    scene: ChannelScene,
+    container: PcmContainer,
+    format: PcmSampleFormat,
+    valid_bits: u16,
+    source_samples: u64,
+}
+
+impl PartialEq for PreparedPcmProvenance {
+    fn eq(&self, other: &Self) -> bool {
+        self.container == other.container
+            && self.format == other.format
+            && self.valid_bits == other.valid_bits
+            && self.source_samples == other.source_samples
+            && self.scene.layout() == other.scene.layout()
+            && self.scene.order() == other.scene.order()
+    }
+}
+
+impl Eq for PreparedPcmProvenance {}
+
+impl PreparedPcmProvenance {
+    pub fn new(
+        scene: ChannelScene,
+        container: PcmContainer,
+        format: PcmSampleFormat,
+        valid_bits: u16,
+        source_samples: u64,
+    ) -> Result<Self, PreparedJobInputIdentityError> {
+        if source_samples == 0 {
+            return Err(PreparedJobInputIdentityError::InvalidPcmExtent);
+        }
+        if valid_bits == 0
+            || valid_bits > format.bits()
+            || (container == PcmContainer::Raw || format == PcmSampleFormat::F32Le)
+                && valid_bits != format.bits()
+        {
+            return Err(PreparedJobInputIdentityError::InvalidPcmFormat);
+        }
+        Ok(Self {
+            scene,
+            container,
+            format,
+            valid_bits,
+            source_samples,
+        })
+    }
+
+    pub const fn scene(&self) -> &ChannelScene {
+        &self.scene
+    }
+    pub const fn container(&self) -> PcmContainer {
+        self.container
+    }
+    pub const fn format(&self) -> PcmSampleFormat {
+        self.format
+    }
+    pub const fn valid_bits(&self) -> u16 {
+        self.valid_bits
+    }
+    pub const fn source_samples(&self) -> u64 {
+        self.source_samples
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum InputProvenance {
+    Adm(PreparedAdmGraphProvenance),
+    Pcm {
+        source: PreparedPcmProvenance,
+        drc_profiles: [SelectedDrcProfile; 2],
+    },
 }
 
 /// One immutable, I/O-free identity projection derived from a single admitted job input.
@@ -175,7 +259,7 @@ pub enum PreparedJobInputIdentityError {
 pub struct PreparedJobInputIdentity {
     resource: PreparedInputResourceIdentity,
     normalized_configuration: NormalizedJobConfigurationIdentity,
-    graph_provenance: PreparedAdmGraphProvenance,
+    provenance: InputProvenance,
 }
 
 impl PreparedJobInputIdentity {
@@ -184,6 +268,9 @@ impl PreparedJobInputIdentity {
         normalized_configuration: NormalizedJobConfigurationIdentity,
         graph_provenance: PreparedAdmGraphProvenance,
     ) -> Result<Self, PreparedJobInputIdentityError> {
+        if !normalized_configuration.selected_input_kind().is_adm_bwf() {
+            return Err(PreparedJobInputIdentityError::InputKindMismatch);
+        }
         if graph_provenance.parent_resource() != resource {
             return Err(PreparedJobInputIdentityError::GraphResourceMismatch);
         }
@@ -195,7 +282,66 @@ impl PreparedJobInputIdentity {
         Ok(Self {
             resource,
             normalized_configuration,
-            graph_provenance,
+            provenance: InputProvenance::Adm(graph_provenance),
+        })
+    }
+
+    /// Binds a 48 kHz, whole-programme PCM resource to the settings used by both passes.
+    pub fn for_pcm(
+        resource: PreparedInputResourceIdentity,
+        provenance: PreparedPcmProvenance,
+        line_drc: SelectedDrcProfile,
+        rf_drc: SelectedDrcProfile,
+    ) -> Result<Self, PreparedJobInputIdentityError> {
+        let pcm_bytes = provenance
+            .source_samples
+            .checked_mul(provenance.scene.order().len() as u64)
+            .and_then(|samples| samples.checked_mul(u64::from(provenance.format.bits() / 8)))
+            .ok_or(PreparedJobInputIdentityError::InvalidPcmExtent)?;
+        match provenance.container {
+            PcmContainer::Raw if pcm_bytes != resource.resource_bytes() => {
+                return Err(PreparedJobInputIdentityError::InvalidPcmExtent);
+            }
+            PcmContainer::Wave if pcm_bytes >= resource.resource_bytes() => {
+                return Err(PreparedJobInputIdentityError::InvalidPcmExtent);
+            }
+            _ => (),
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"jocforge.fixed-pcm.configuration.v1\0fixed-scene-oar-5.1-v1\0bs1770-4\0dialogue-off\0auto-dialnorm\0full-programme\0no-leading-or-trailing-silence\0default-trims\0");
+        hash.update(48_000_u32.to_le_bytes());
+        for field in [
+            CHANNEL_SCENE_SCHEMA,
+            match provenance.container {
+                PcmContainer::Raw => "raw",
+                PcmContainer::Wave => "wave",
+            },
+            &provenance.format.to_string(),
+            &provenance.scene.layout().to_string(),
+            line_drc.xml_value(),
+            rf_drc.xml_value(),
+        ] {
+            hash.update(field.as_bytes());
+            hash.update([0]);
+        }
+        hash.update(provenance.valid_bits.to_le_bytes());
+        hash.update(provenance.source_samples.to_le_bytes());
+        for role in provenance.scene.order() {
+            hash.update(role.to_string().as_bytes());
+            hash.update([0]);
+        }
+        Ok(Self {
+            resource,
+            normalized_configuration: NormalizedJobConfigurationIdentity {
+                config_sha256: hash.finalize().into(),
+                job_xml_sha256: None,
+                selected_input_kind: SelectedInputKind::FixedPcm,
+                custom_dialnorm: None,
+            },
+            provenance: InputProvenance::Pcm {
+                source: provenance,
+                drc_profiles: [line_drc, rf_drc],
+            },
         })
     }
 
@@ -207,8 +353,26 @@ impl PreparedJobInputIdentity {
         self.normalized_configuration
     }
 
-    pub const fn graph_provenance(&self) -> &PreparedAdmGraphProvenance {
-        &self.graph_provenance
+    pub const fn graph_provenance(&self) -> Option<&PreparedAdmGraphProvenance> {
+        match &self.provenance {
+            InputProvenance::Adm(graph) => Some(graph),
+            InputProvenance::Pcm { .. } => None,
+        }
+    }
+
+    pub const fn pcm_provenance(&self) -> Option<&PreparedPcmProvenance> {
+        match &self.provenance {
+            InputProvenance::Pcm { source, .. } => Some(source),
+            InputProvenance::Adm(_) => None,
+        }
+    }
+
+    /// The line and RF settings included in the fixed-layout measurement configuration.
+    pub const fn pcm_drc_profiles(&self) -> Option<[SelectedDrcProfile; 2]> {
+        match &self.provenance {
+            InputProvenance::Pcm { drc_profiles, .. } => Some(*drc_profiles),
+            InputProvenance::Adm(_) => None,
+        }
     }
 }
 
@@ -252,6 +416,51 @@ mod tests {
     }
 
     #[test]
+    fn pcm_identity_binds_the_resource_extent_format_and_physical_order() {
+        use crate::frontend::channel_scene::ChannelLayout;
+        let layout = ChannelLayout::FiveOne;
+        let scene = ChannelScene::new(layout, layout.speakers()).unwrap();
+        let bytes = [0x12; 36];
+        let resource =
+            PreparedInputResourceIdentity::new(Sha256::digest(bytes).into(), bytes.len() as u64);
+        let pcm = |scene| {
+            PreparedPcmProvenance::new(scene, PcmContainer::Raw, PcmSampleFormat::S24Le, 24, 2)
+                .unwrap()
+        };
+        let identity = |resource, pcm| {
+            PreparedJobInputIdentity::for_pcm(
+                resource,
+                pcm,
+                SelectedDrcProfile::None,
+                SelectedDrcProfile::None,
+            )
+        };
+        let declared = identity(resource, pcm(scene.clone())).unwrap();
+        let mut swapped = layout.speakers().to_vec();
+        swapped.swap(0, 1);
+        let reordered =
+            identity(resource, pcm(ChannelScene::new(layout, &swapped).unwrap())).unwrap();
+        assert_eq!(declared.resource(), reordered.resource());
+        assert_ne!(
+            declared.normalized_configuration().config_sha256(),
+            reordered.normalized_configuration().config_sha256()
+        );
+        assert_eq!(declared.pcm_provenance().unwrap().source_samples(), 2);
+        assert!(declared.graph_provenance().is_none());
+        assert!(
+            declared
+                .normalized_configuration()
+                .job_xml_sha256()
+                .is_none()
+        );
+        let truncated = PreparedInputResourceIdentity::new(resource.input_sha256(), 35);
+        assert_eq!(
+            identity(truncated, pcm(scene)),
+            Err(PreparedJobInputIdentityError::InvalidPcmExtent)
+        );
+    }
+
+    #[test]
     fn identity_projection_keeps_resource_config_and_graph_nested() {
         let resource = make_resource([0x11; 32]);
         let config = configuration();
@@ -264,8 +473,14 @@ mod tests {
             identity.normalized_configuration().selected_input_label(),
             "adm"
         );
-        assert_eq!(identity.graph_provenance().parent_resource(), resource);
-        assert_eq!(identity.graph_provenance().axml().payload_offset(), 100);
+        assert_eq!(
+            identity.graph_provenance().unwrap().parent_resource(),
+            resource
+        );
+        assert_eq!(
+            identity.graph_provenance().unwrap().axml().payload_offset(),
+            100
+        );
     }
 
     #[test]

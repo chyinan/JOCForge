@@ -19,9 +19,9 @@ use jocforge_domain::{
     },
     meter::prepared_job_identity::PreparedJobInputIdentity,
     profile::{
-        CarrierCodecProfile, EmdfCarriageProfile, EncodingProfile, JocPayloadDownmixIndex,
-        JocReconstructionLayout, ProfileError, ResolvedEncodingProfile, SubstreamTopology,
-        resolve_selected_profile,
+        AuthoredInputProfile, CarrierCodecProfile, EmdfCarriageProfile, EncodingProfile,
+        JocPayloadDownmixIndex, JocReconstructionLayout, ProfileError, ResolvedEncodingProfile,
+        SubstreamTopology, resolve_selected_profile,
     },
     timeline::{AdmSampleCount, ClockError, ProgrammeCounts, programme_counts},
     transaction::{AttemptId, ProgrammeId},
@@ -571,12 +571,29 @@ impl F15PlanParentContext {
         {
             return Err(F15PlanAdmissionError::ResolvedProfileMismatch);
         }
+        Self::from_input(
+            input.programme_id().clone(),
+            input.domain_identity_capability(),
+            AuthoredInputProfile::SelectedAdmBwfPcm24At48Khz,
+            input.configuration().source_samples(),
+            resolved_profile,
+        )
+    }
+
+    fn from_input(
+        programme_id: ProgrammeId,
+        prepared_input_identity: Arc<PreparedJobInputIdentity>,
+        authored_input: AuthoredInputProfile,
+        source_samples: u64,
+        resolved_profile: ResolvedEncodingProfile,
+    ) -> Result<Self, F15PlanAdmissionError> {
         let profile_dimensions =
             EncodingProfile::selected_with_rate_and_carriage_and_joc_reconstruction_layout(
                 resolved_profile.codec_rate(),
                 resolved_profile.carriage(),
                 resolved_profile.joc_reconstruction_layout(),
             )
+            .with_authored_input(authored_input)
             .with_carrier_codec(resolved_profile.carrier_codec())
             .with_substream_topology(resolved_profile.substream_topology())
             .with_joc_payload_downmix_index(resolved_profile.joc_payload_downmix_index());
@@ -586,12 +603,12 @@ impl F15PlanParentContext {
             return Err(F15PlanAdmissionError::ResolvedProfileMismatch);
         }
         Ok(Self {
-            programme_id: input.programme_id().clone(),
-            prepared_input_identity: input.domain_identity_capability(),
+            programme_id,
+            prepared_input_identity,
             profile_dimensions,
             resolved_profile,
             dependency_manifest_identity: F15DependencyManifestIdentity::selected(),
-            source_samples: input.configuration().source_samples(),
+            source_samples,
         })
     }
 
@@ -647,6 +664,7 @@ impl F15RoleValidatedValue<CodecF12Role> for CodecF12ProviderValue {
                     resolved_profile.codec_rate(),
                     resolved_profile.carriage(),
                 )
+                .with_authored_input(profile_dimensions.authored_input())
     }
 }
 
@@ -668,9 +686,10 @@ impl F15RoleValidatedValue<JocF05JlRole> for JocF05JlProviderValue {
             && self.profile.dispatch_count == 4_249
             && self.profile.published_writer_count == 4_247
             && selected_five_point_one_provider_dimensions(profile_dimensions)
-                .same_dimensions_except_codec_rate(EncodingProfile::selected_with_carriage(
-                    resolved_profile.carriage(),
-                ))
+                .same_dimensions_except_codec_rate(
+                    EncodingProfile::selected_with_carriage(resolved_profile.carriage())
+                        .with_authored_input(profile_dimensions.authored_input()),
+                )
     }
 }
 
@@ -694,6 +713,7 @@ impl F15RoleValidatedValue<F13MetadataRole> for F13MetadataProviderValue {
                     resolved_profile.codec_rate(),
                     resolved_profile.carriage(),
                 )
+                .with_authored_input(profile_dimensions.authored_input())
     }
 }
 
@@ -711,6 +731,7 @@ impl F15RoleValidatedValue<F14IntegrityRole> for F14IntegrityProviderValue {
                     resolved_profile.codec_rate(),
                     resolved_profile.carriage(),
                 )
+                .with_authored_input(profile_dimensions.authored_input())
     }
 }
 
@@ -880,16 +901,25 @@ impl<
         &self.destination.final_destination.0
     }
 
+    pub(super) const fn resolved_profile(&self) -> ResolvedEncodingProfile {
+        self.resolved_profile
+    }
+
     pub(super) fn staging_namespace(&self) -> &str {
         &self.destination.staging_namespace.0
     }
 
     pub(super) fn is_bound_to(&self, input: &PreparedJobInput) -> bool {
-        self.programme_id == *input.programme_id()
-            && Arc::ptr_eq(
-                &self.prepared_input_identity,
-                &input.domain_identity_capability(),
-            )
+        self.is_bound_to_identity(input.programme_id(), &input.domain_identity_capability())
+    }
+
+    pub(super) fn is_bound_to_identity(
+        &self,
+        programme_id: &ProgrammeId,
+        input_identity: &Arc<PreparedJobInputIdentity>,
+    ) -> bool {
+        self.programme_id == *programme_id
+            && Arc::ptr_eq(&self.prepared_input_identity, input_identity)
     }
 }
 
@@ -924,6 +954,7 @@ impl SelectedF15Plan {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum F15PlanAdmissionError {
+    ExpectedFixedPcmInput,
     Profile(ProfileError),
     ResolvedProfileMismatch,
     MissingOwnerAdmission(F15ProviderRole),
@@ -1149,6 +1180,7 @@ fn admit_validated_encoding_plan<
     let output_owner = super::OutputOwner::cold(output_configuration);
     let output_binding = super::ProgrammeOutputBinding {
         programme_id: context.programme_id.clone(),
+        prepared_identity: Some(Arc::clone(&context.prepared_input_identity)),
         attempt_id: current_attempt,
         staging_owner_id: current_staging_owner.clone(),
         output_owner,
@@ -1200,6 +1232,36 @@ pub(super) fn admit_selected_f15_plan_for_profile(
     final_destination: &str,
 ) -> Result<SelectedF15Plan, F15PlanAdmissionError> {
     let context = F15PlanParentContext::from_prepared_input_with_profile(input, resolved_profile)?;
+    admit_plan_for_context(context, attempt_id, staging_owner_id, final_destination)
+}
+
+pub(super) fn admit_pcm_f15_plan(
+    programme: &ProgrammeId,
+    input_identity: &Arc<PreparedJobInputIdentity>,
+    resolved_profile: ResolvedEncodingProfile,
+    attempt_id: AttemptId,
+    staging_owner_id: &OutputStagingOwnerId,
+    final_destination: &str,
+) -> Result<SelectedF15Plan, F15PlanAdmissionError> {
+    let pcm = input_identity
+        .pcm_provenance()
+        .ok_or(F15PlanAdmissionError::ExpectedFixedPcmInput)?;
+    let context = F15PlanParentContext::from_input(
+        programme.clone(),
+        Arc::clone(input_identity),
+        AuthoredInputProfile::FixedLayoutPcmAt48Khz,
+        pcm.source_samples(),
+        resolved_profile,
+    )?;
+    admit_plan_for_context(context, attempt_id, staging_owner_id, final_destination)
+}
+
+fn admit_plan_for_context(
+    context: F15PlanParentContext,
+    attempt_id: AttemptId,
+    staging_owner_id: &OutputStagingOwnerId,
+    final_destination: &str,
+) -> Result<SelectedF15Plan, F15PlanAdmissionError> {
     let admissions = load_selected_owner_admissions(&context)?;
     let final_path = std::path::Path::new(final_destination);
     // A target without a file namespace names its product with the reserved `memory://` scheme.
@@ -1236,7 +1298,7 @@ pub(super) fn admit_selected_f15_plan_for_profile(
         .map(str::to_owned)
         .ok_or(F15PlanAdmissionError::InvalidStagingNamespace)?;
     let destination = ParentValidatedDestinationCapability::from_parent_validation(
-        input.programme_id().clone(),
+        context.programme_id.clone(),
         attempt_id,
         staging_owner_id.clone(),
         NormalizedFinalDestinationIdentity::from_parent_validated(final_destination)?,
@@ -1293,6 +1355,70 @@ mod tests {
             integrity.provider.profile_id(),
             "keyless-crc32-crc8-crc16.v1"
         );
+    }
+
+    #[test]
+    fn pcm_plan_binds_the_input_capability_and_actual_partial_frame_extent() {
+        use jocforge_domain::{
+            frontend::{
+                channel_scene::{ChannelLayout, ChannelScene},
+                job_configuration::SelectedDrcProfile,
+                pcm_format::{PcmContainer, PcmSampleFormat},
+            },
+            meter::prepared_job_identity::PreparedPcmProvenance,
+        };
+        let layout = ChannelLayout::SevenOneFour;
+        let scene = ChannelScene::new(layout, layout.speakers()).unwrap();
+        let data = vec![0; 1537 * 12 * 3];
+        let resource =
+            PreparedInputResourceIdentity::new(Sha256::digest(&data).into(), data.len() as u64);
+        let pcm =
+            PreparedPcmProvenance::new(scene, PcmContainer::Raw, PcmSampleFormat::S24Le, 24, 1537)
+                .unwrap();
+        let input = Arc::new(
+            PreparedJobInputIdentity::for_pcm(
+                resource,
+                pcm,
+                SelectedDrcProfile::None,
+                SelectedDrcProfile::None,
+            )
+            .unwrap(),
+        );
+        let programme = ProgrammeId::new("pcm-f15-test").unwrap();
+        let owner = OutputStagingOwnerId::new("pcm-f15-test-stage").unwrap();
+        let profile = resolve_selected_profile(&EncodingProfile::selected()).unwrap();
+        let plan = admit_pcm_f15_plan(
+            &programme,
+            &input,
+            profile,
+            AttemptId::new(2),
+            &owner,
+            "memory://output.ec3",
+        )
+        .unwrap();
+        assert_eq!(
+            plan.profile_dimensions.authored_input(),
+            AuthoredInputProfile::FixedLayoutPcmAt48Khz
+        );
+        assert_eq!(
+            plan.output_binding()
+                .output_configuration()
+                .expected_published_aus(),
+            2
+        );
+        assert!(plan.is_bound_to_identity(&programme, &input));
+        assert!(!plan.is_bound_to_identity(&programme, &Arc::new((*input).clone())));
+        assert!(matches!(
+            admit_pcm_f15_plan(
+                &programme,
+                &identity(2),
+                profile,
+                AttemptId::new(2),
+                &owner,
+                "memory://output.ec3"
+            ),
+            Err(F15PlanAdmissionError::ExpectedFixedPcmInput)
+        ));
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub mod job_configuration;
 pub mod normal_control_snapshot;
 pub mod object_control;
 pub mod output_publication_gate;
+pub mod pcm_format;
 pub mod primary_metadata_control;
 mod provider;
 pub mod selected_adm_graph;

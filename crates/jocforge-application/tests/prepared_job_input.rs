@@ -426,7 +426,7 @@ fn value_preparation_binds_graph_and_identity_to_one_immutable_resource() {
             );
             assert_eq!(
                 domain_identity.normalized_configuration().job_xml_sha256(),
-                prepared.job_xml_sha256()
+                Some(prepared.job_xml_sha256())
             );
             assert_eq!(
                 domain_identity
@@ -435,7 +435,10 @@ fn value_preparation_binds_graph_and_identity_to_one_immutable_resource() {
                 prepared.configuration().input_kind().selected_label()
             );
             assert_eq!(
-                domain_identity.graph_provenance().parent_resource(),
+                domain_identity
+                    .graph_provenance()
+                    .unwrap()
+                    .parent_resource(),
                 domain_identity.resource()
             );
             assert_eq!(

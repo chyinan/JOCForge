@@ -511,7 +511,9 @@ impl NormalControlAdmInputSnapshot {
             .div_ceil(NORMAL_CALLBACK_SAMPLES);
         let normalized_identity = prepared_input_identity.normalized_configuration();
         let resource_identity = prepared_input_identity.resource();
-        let graph_provenance = prepared_input_identity.graph_provenance();
+        let graph_provenance = prepared_input_identity
+            .graph_provenance()
+            .ok_or(NormalControlSnapshotError::PreparedIdentityMismatch)?;
 
         if frontend_state.schema() != "F01E_ADM_INPUT_COLD_PROJECTION_V1"
             || owner_generation != 0
@@ -555,7 +557,7 @@ impl NormalControlAdmInputSnapshot {
             || resource_identity.resource_bytes() != source_identity.source_file_bytes
             || normalized_identity.config_sha256() != source_identity.job_projection_sha256
             || normalized_identity.job_xml_sha256()
-                != source_identity.original_job_sha256_declaration
+                != Some(source_identity.original_job_sha256_declaration)
             || !normalized_identity.selected_input_kind().is_adm_bwf()
             || graph_provenance.parent_resource() != resource_identity
             || graph_provenance.axml().payload_sha256() != *graph_receipt.axml_sha256()

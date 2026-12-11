@@ -4,6 +4,7 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthoredInputProfile {
     SelectedAdmBwfPcm24At48Khz,
+    FixedLayoutPcmAt48Khz,
     /// 38-channel spelling retained for callers that name that specific subset.
     SelectedAdmBwf38ChannelPcm24At48Khz,
     Unsupported,
@@ -239,6 +240,18 @@ pub struct EncodingProfile {
     emdf_carriage: EmdfCarriageProfile,
 }
 impl EncodingProfile {
+    pub const fn authored_input(self) -> AuthoredInputProfile {
+        self.authored_input
+    }
+
+    #[must_use]
+    pub const fn with_authored_input(self, authored_input: AuthoredInputProfile) -> Self {
+        Self {
+            authored_input,
+            ..self
+        }
+    }
+
     pub const fn selected() -> Self {
         Self::selected_with_carriage(EmdfCarriageProfile::DeployedCompat)
     }
@@ -514,6 +527,7 @@ pub const fn resolve_selected_profile(
         profile.authored_input,
         AuthoredInputProfile::SelectedAdmBwfPcm24At48Khz
             | AuthoredInputProfile::SelectedAdmBwf38ChannelPcm24At48Khz
+            | AuthoredInputProfile::FixedLayoutPcmAt48Khz
     ) || !matches!(
         profile.core_carrier,
         CoreCarrierProfile::SelectedFivePointOneSixCarrier

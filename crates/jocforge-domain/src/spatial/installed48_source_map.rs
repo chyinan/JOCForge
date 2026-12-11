@@ -586,7 +586,9 @@ impl Installed48SourceMap {
         let input_identity = prepared.prepared_input_identity();
         let resource_identity = input_identity.resource();
         let configuration_identity = input_identity.normalized_configuration();
-        let graph_provenance = input_identity.graph_provenance();
+        let graph_provenance = input_identity
+            .graph_provenance()
+            .ok_or(Installed48SourceMapError::NormalControlIdentityMismatch)?;
         let metadata_hashes = self.source_binding.metadata_hashes();
         if resource_identity.input_sha256() != *self.source_binding.source_receipt_sha256()
             || resource_identity.resource_bytes() != self.source_binding.source_file_bytes()

@@ -83,6 +83,7 @@ impl SelectedWaveDescriptor {
 pub enum SelectedInputKind {
     Adm,
     AtmosMezz,
+    FixedPcm,
 }
 
 impl SelectedInputKind {
@@ -90,6 +91,7 @@ impl SelectedInputKind {
         match self {
             Self::Adm => "adm",
             Self::AtmosMezz => "atmos_mezz",
+            Self::FixedPcm => "fixed_pcm",
         }
     }
 

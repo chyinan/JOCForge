@@ -659,7 +659,9 @@ pub fn build_held_global_source_geometry_snapshot_from_adm_input(
     let prepared_identity = prepared.prepared_input_identity();
     let resource_identity = prepared_identity.resource();
     let config_identity = prepared_identity.normalized_configuration();
-    let provenance = prepared_identity.graph_provenance();
+    let provenance = prepared_identity
+        .graph_provenance()
+        .ok_or(GlobalSourceGeometryError::CallbackIdentityMismatch)?;
     let source_binding = source_map.source_binding();
     let metadata_hashes = source_binding.metadata_hashes();
     let physical_count = usize::from(held.input_physical_rows().value());

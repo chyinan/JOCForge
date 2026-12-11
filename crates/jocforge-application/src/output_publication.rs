@@ -12,6 +12,7 @@ use jocforge_domain::{
         source_frame_writer::SelectedSourceFrameCandidate,
     },
     joc::emdf::metadata_owner::{MetadataEofProposal, MetadataSourceProposal},
+    meter::prepared_job_identity::PreparedJobInputIdentity,
     publication::OutputSourceIdentity,
     timeline::{
         ClockError, CodecSourceIndex, FrontendCallbackIndex, PublicationDisposition,
@@ -187,12 +188,25 @@ impl AdmittedProductionPlan {
         self.inner.final_destination()
     }
 
+    pub const fn resolved_profile(&self) -> ResolvedEncodingProfile {
+        self.inner.resolved_profile()
+    }
+
     pub fn staging_namespace(&self) -> &str {
         self.inner.staging_namespace()
     }
 
     pub fn is_bound_to(&self, input: &PreparedJobInput) -> bool {
         self.inner.is_bound_to(input)
+    }
+
+    /// Tests whether the plan retained this exact input admission and programme.
+    pub fn is_bound_to_identity(
+        &self,
+        programme: &ProgrammeId,
+        input: &Arc<PreparedJobInputIdentity>,
+    ) -> bool {
+        self.inner.is_bound_to_identity(programme, input)
     }
 }
 
@@ -222,6 +236,27 @@ pub fn admit_selected_f15_plan_for_profile(
     final_destination: &str,
 ) -> Result<AdmittedProductionPlan, crate::EncodeError> {
     let inner = plan_admission::admit_selected_f15_plan_for_profile(
+        input,
+        profile,
+        attempt_id,
+        staging_owner_id,
+        final_destination,
+    )
+    .map_err(|_| crate::EncodeError::F15AdmissionRejected)?;
+    Ok(AdmittedProductionPlan { inner })
+}
+
+/// Admits the output plan for a complete fixed-layout PCM resource.
+pub fn admit_pcm_f15_plan(
+    programme: &ProgrammeId,
+    input: &Arc<PreparedJobInputIdentity>,
+    profile: ResolvedEncodingProfile,
+    attempt_id: AttemptId,
+    staging_owner_id: &OutputStagingOwnerId,
+    final_destination: &str,
+) -> Result<AdmittedProductionPlan, crate::EncodeError> {
+    let inner = plan_admission::admit_pcm_f15_plan(
+        programme,
         input,
         profile,
         attempt_id,
@@ -331,6 +366,7 @@ impl OutputStagingOwnerId {
 /// root or a commit coordinator. Its identifiers do not change F15 state bytes.
 pub struct ProgrammeOutputBinding {
     programme_id: ProgrammeId,
+    prepared_identity: Option<Arc<PreparedJobInputIdentity>>,
     attempt_id: AttemptId,
     staging_owner_id: OutputStagingOwnerId,
     output_owner: OutputOwner,
@@ -387,6 +423,7 @@ impl ProgrammeOutputBinding {
         }
         Ok(Self {
             programme_id,
+            prepared_identity: None,
             attempt_id,
             staging_owner_id,
             output_owner,
@@ -427,6 +464,7 @@ impl ProgrammeOutputBinding {
         }
         Ok(Self {
             programme_id: self.programme_id.clone(),
+            prepared_identity: self.prepared_identity.clone(),
             attempt_id: self.attempt_id,
             staging_owner_id: self.staging_owner_id.clone(),
             output_owner,
@@ -465,6 +503,7 @@ impl ProgrammeOutputBinding {
         }
         Ok(Self {
             programme_id: self.programme_id,
+            prepared_identity: self.prepared_identity,
             attempt_id: self.attempt_id,
             staging_owner_id: self.staging_owner_id,
             output_owner: next_owner,
@@ -630,6 +669,7 @@ impl ProgrammeOutputBinding {
         let output_owner = finalized.into_after_owner();
         Ok(Self {
             programme_id: self.programme_id,
+            prepared_identity: self.prepared_identity,
             attempt_id: self.attempt_id,
             staging_owner_id: self.staging_owner_id,
             output_owner,
@@ -977,25 +1017,69 @@ pub fn prepare_output_source_from_candidate(
     metadata: &MetadataSourceProposal,
     candidate: &SelectedSourceFrameCandidate<'_>,
 ) -> Result<ProgrammeOutputSourceProposal, OutputPublicationPreparationError> {
+    prepare_output_source_for_identity(
+        output_root,
+        prepared.programme_id(),
+        &prepared.domain_identity_capability(),
+        prepared.configuration().source_samples(),
+        metadata,
+        candidate,
+    )
+}
+
+/// Stages a PCM source only against the exact resource admitted by this output plan.
+pub fn prepare_pcm_output_source_from_candidate(
+    output_root: &ProgrammeOutputBinding,
+    programme: &ProgrammeId,
+    input: &Arc<PreparedJobInputIdentity>,
+    metadata: &MetadataSourceProposal,
+    candidate: &SelectedSourceFrameCandidate<'_>,
+) -> Result<ProgrammeOutputSourceProposal, OutputPublicationPreparationError> {
+    let pcm = input
+        .pcm_provenance()
+        .ok_or(OutputPublicationPreparationError::PreparedInputMismatch)?;
+    if !output_root
+        .prepared_identity
+        .as_ref()
+        .is_some_and(|bound| Arc::ptr_eq(bound, input))
+    {
+        return Err(OutputPublicationPreparationError::PreparedInputMismatch);
+    }
+    prepare_output_source_for_identity(
+        output_root,
+        programme,
+        input,
+        pcm.source_samples(),
+        metadata,
+        candidate,
+    )
+}
+
+fn prepare_output_source_for_identity(
+    output_root: &ProgrammeOutputBinding,
+    programme: &ProgrammeId,
+    prepared_identity: &Arc<PreparedJobInputIdentity>,
+    source_samples: u64,
+    metadata: &MetadataSourceProposal,
+    candidate: &SelectedSourceFrameCandidate<'_>,
+) -> Result<ProgrammeOutputSourceProposal, OutputPublicationPreparationError> {
     let numeric_plan = candidate.numeric_plan_receipt();
     let source_identity = numeric_plan.identity();
     let source_key = source_identity.source_stage_key();
     let frame = candidate.frame();
-    let prepared_identity = prepared.domain_identity_capability();
     let candidate_prepared_identity = source_key
         .prepared_job_input_identity()
         .ok_or(OutputPublicationPreparationError::PreparedInputMismatch)?;
-    if !Arc::ptr_eq(candidate_prepared_identity, &prepared_identity)
+    if !Arc::ptr_eq(candidate_prepared_identity, prepared_identity)
         || source_identity != frame.source_generation_identity()
         || candidate.bsi_input().source_identity() != source_identity
         || source_identity.source_index() != frame.source_index()
         || source_key.attempt_id() != metadata.bodies_lineage().attempt()
         || source_key.source_index() != metadata.bodies_lineage().source_index()
         || Some(source_key.transaction_id()) != metadata.consumer_transaction_id()
-        || prepared.programme_id() != output_root.programme_id()
-        || prepared.programme_id() != metadata.bodies_lineage().programme_id()
-        || prepared.configuration().source_samples()
-            != output_root.output_configuration().source_samples()
+        || programme != output_root.programme_id()
+        || programme != metadata.bodies_lineage().programme_id()
+        || source_samples != output_root.output_configuration().source_samples()
     {
         return Err(OutputPublicationPreparationError::PreparedInputMismatch);
     }
@@ -1003,8 +1087,8 @@ pub fn prepare_output_source_from_candidate(
     let expected_emdf = emdf_frame_input_for_source(
         metadata.parsed_container(),
         numeric_plan.shared_analysis(),
-        prepared.programme_id(),
-        &prepared_identity,
+        programme,
+        prepared_identity,
     )
     .map_err(|_| OutputPublicationPreparationError::MetadataContainerDisposition)?;
     if &expected_emdf != candidate.emdf_input() {
