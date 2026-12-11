@@ -375,6 +375,67 @@ impl CodecOwnerRoot {
         if self.codec_rate != accepted_frame.codec_rate || self.d0_overlap_history.is_some() {
             return Err(CodecOwnerStageError::FrameProfileMismatch);
         }
+        self.validate_stream_frame(accepted_frame, integrity)?;
+        self.propose_after_source(accepted_frame, current_short_flags, None)
+    }
+
+    /// Advances the two priming sources of a paired stream while retaining their D0 overlap.
+    pub fn stage_suppressed_stream_pair(
+        &self,
+        accepted_frame: &AcceptedCodecFrame,
+        current_short_flags: &CodecShortFlags,
+        integrity: &IntegrityF12SourceReceipts,
+        history: &Flat7xD0OverlapHistory,
+    ) -> Result<CodecOwnerProposal, CodecOwnerStageError> {
+        if self.codec_rate != accepted_frame.codec_rate
+            || self.d0_overlap_history.is_none()
+            || accepted_frame.source_index.value() >= SUPPRESSED_SOURCE_COUNT
+        {
+            return Err(CodecOwnerStageError::FrameProfileMismatch);
+        }
+        self.validate_stream_frame(accepted_frame, integrity)?;
+        self.propose_after_source(accepted_frame, current_short_flags, Some(history))
+    }
+
+    /// Advances a published pair only after both substreams and their embedded EMDF pass F15 checks.
+    pub fn stage_stream_pair(
+        &self,
+        pair: &crate::publication::StreamPairFrames<'_>,
+        flags: &CodecShortFlags,
+        history: &Flat7xD0OverlapHistory,
+    ) -> Result<CodecOwnerProposal, CodecOwnerStageError> {
+        if self.d0_overlap_history.is_none()
+            || self.codec_rate != pair.target.d0().rate()
+            || pair.generation.source_index().value() != self.generation.value()
+        {
+            return Err(CodecOwnerStageError::FrameProfileMismatch);
+        }
+        let frame = pair
+            .accept()
+            .map_err(|_| CodecOwnerStageError::SourceIdentityMismatch)?;
+        let source = frame.source_index.value();
+        if self.generation.value() != source
+            || source.checked_sub(SUPPRESSED_SOURCE_COUNT)
+                != pair
+                    .metadata
+                    .receipt()
+                    .au_index()
+                    .map(PublishedAuIndex::value)
+        {
+            return Err(CodecOwnerStageError::SourceIdentityMismatch);
+        }
+        let proposal = self.propose_after_source(&frame, flags, Some(history))?;
+        if proposal.after_state().generation() != pair.generation.codec_owner_after_generation() {
+            return Err(CodecOwnerStageError::GenerationMismatch);
+        }
+        Ok(proposal)
+    }
+
+    fn validate_stream_frame(
+        &self,
+        accepted_frame: &AcceptedCodecFrame,
+        integrity: &IntegrityF12SourceReceipts,
+    ) -> Result<(), CodecOwnerStageError> {
         let au = integrity.au();
         let dispatch = integrity.dispatch();
         let identity = au.identity();
@@ -397,7 +458,7 @@ impl CodecOwnerRoot {
         {
             return Err(CodecOwnerStageError::SourceIdentityMismatch);
         }
-        self.propose_after_source(accepted_frame, current_short_flags, None)
+        Ok(())
     }
 
     fn propose_after_source(

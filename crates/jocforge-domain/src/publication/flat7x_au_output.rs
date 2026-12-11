@@ -4,10 +4,11 @@
 use sha2::{Digest, Sha256};
 
 use crate::{
-    codec::owner::Flat7xD0SourceGenerationReceipt,
+    codec::owner::{AcceptedCodecFrame, Flat7xD0SourceGenerationReceipt},
     integrity::crc16::eac3_crc16,
     integrity::programme_owner::{
-        IntegrityF12SourceReceipts, IntegrityIdentity, IntegrityPayloadEvidence,
+        Flat7xI0D0F12PairReceipts, IntegrityF12SourceReceipts, IntegrityIdentity,
+        IntegrityPayloadEvidence,
     },
     joc::emdf::metadata_owner::MetadataSourceProposal,
     profile::{
@@ -364,7 +365,13 @@ impl Flat7xAuOutputOwner {
             d0_integrity: d0_integrity.receipt,
             codec_source_generation_receipt,
         };
-        let receipt_summary = validate_source_receipts(au_index, &sequence, source_receipts)?;
+        let receipt_summary = validate_source_receipts(
+            au_index,
+            i0_bytes,
+            d0_bytes,
+            sequence.d0_emdf_container_bytes(),
+            source_receipts,
+        )?;
         let expected_offset = au_index
             .value()
             .checked_mul(u64::from(self.target.aggregate_frame_bytes()))
@@ -515,9 +522,53 @@ struct Flat7xAuValidatedSourceReceiptSummary {
     d0_integrity_generations: (u64, u64),
 }
 
+/// Source-bound pair from the live F12/F13 producers. File and stream publication share
+/// the same per-substream frame, CRC, metadata, and protected-container validation.
+pub struct StreamPairFrames<'a> {
+    pub i0: &'a [u8],
+    pub d0: &'a [u8],
+    pub target: Flat7xI0D0TargetPlan,
+    pub d0_container_bytes: u16,
+    pub metadata: &'a MetadataSourceProposal,
+    pub integrity: &'a Flat7xI0D0F12PairReceipts,
+    pub generation: &'a Flat7xD0SourceGenerationReceipt,
+}
+
+impl StreamPairFrames<'_> {
+    pub(crate) fn accept(&self) -> Result<AcceptedCodecFrame, Flat7xAuOutputOwnerError> {
+        let f13 = self.metadata.receipt();
+        let au = f13
+            .au_index()
+            .ok_or(Flat7xAuOutputOwnerError::MetadataSourceReceiptMismatch)?;
+        let frame = AcceptedCodecFrame::from_flat7x_pair(
+            f13.source_index(),
+            f13.attempt(),
+            self.i0,
+            self.d0,
+            self.target,
+        )
+        .map_err(|_| Flat7xAuOutputOwnerError::IntegrityFrameCrcMismatch)?;
+        validate_source_receipts(
+            au,
+            self.i0,
+            self.d0,
+            self.d0_container_bytes,
+            Flat7xAuSourceReceipts {
+                f13_metadata: self.metadata,
+                i0_integrity: self.integrity.i0(),
+                d0_integrity: self.integrity.d0(),
+                codec_source_generation_receipt: self.generation,
+            },
+        )?;
+        Ok(frame)
+    }
+}
+
 fn validate_source_receipts(
     au_index: PublishedAuIndex,
-    sequence: &Flat7xAuByteSequenceCandidate,
+    i0_bytes: &[u8],
+    d0_bytes: &[u8],
+    d0_emdf_container_bytes: u16,
     receipts: Flat7xAuSourceReceipts<'_>,
 ) -> Result<Flat7xAuValidatedSourceReceiptSummary, Flat7xAuOutputOwnerError> {
     let metadata = receipts.f13_metadata;
@@ -545,7 +596,7 @@ fn validate_source_receipts(
     }
     if protected_container.is_empty()
         || protected_container.len() > 511
-        || protected_container.len() != usize::from(sequence.d0_emdf_container_bytes())
+        || protected_container.len() != usize::from(d0_emdf_container_bytes)
         || zero_slot_container.len() != protected_container.len()
     {
         return Err(Flat7xAuOutputOwnerError::MetadataContainerExtentMismatch);
@@ -590,10 +641,6 @@ fn validate_source_receipts(
         return Err(Flat7xAuOutputOwnerError::IntegritySourceIdentityMismatch);
     }
 
-    let i0_end = usize::from(sequence.i0_frame_bytes());
-    let bytes = sequence.bytes();
-    let i0_bytes = &bytes[..i0_end];
-    let d0_bytes = &bytes[i0_end..];
     if i0.dispatch().frame_bytes() != i0_bytes.len()
         || d0.dispatch().frame_bytes() != d0_bytes.len()
     {

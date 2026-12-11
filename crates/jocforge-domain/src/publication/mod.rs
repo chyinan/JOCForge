@@ -15,7 +15,7 @@ pub use flat7x_au_output::{
     Flat7xAuAppendProposal, Flat7xAuAppendReceiptCandidate, Flat7xAuAttemptRetirement,
     Flat7xAuAttemptRetirementReason, Flat7xAuFinalizeProposal, Flat7xAuIntegrityFrameReceipt,
     Flat7xAuOutputAfterProposal, Flat7xAuOutputLedgerEntry, Flat7xAuOutputOwner,
-    Flat7xAuOutputOwnerError, Flat7xAuSourceReceiptInput,
+    Flat7xAuOutputOwnerError, Flat7xAuSourceReceiptInput, StreamPairFrames,
 };
 pub use flat7x_elementary_stream_stage::{
     Flat7xElementaryStreamStageAfterProposal, Flat7xElementaryStreamStageProposal,
