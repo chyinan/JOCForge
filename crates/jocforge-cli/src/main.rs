@@ -18,7 +18,12 @@ mod command {
         builder::styling::{RgbColor, Styles},
     };
     use clap_complete::Shell;
-    use jocforge_application::meter_source_bridge::{CodecRateProfile, JocReconstructionLayout};
+    use jocforge::encode_request::{
+        BlockPartition, JocObjectCount, LfeOwner, SubstreamPlan, encode_native_with_ex,
+    };
+    use jocforge_application::meter_source_bridge::{
+        CodecRateProfile, EmdfCarriageProfile, JocReconstructionLayout,
+    };
     use std::{fmt::Write as _, io::IsTerminal, path::PathBuf, process::ExitCode};
 
     const ROOT_LOGO: &str = r"     ██╗ ██████╗  ██████╗███████╗ ██████╗ ██████╗  ██████╗ ███████╗
@@ -64,8 +69,8 @@ mod command {
     #[derive(Args)]
     struct EncodeArgs {
         /// Coded JOC objects; experimental 8/12 support native raw output at all preset bitrates.
-        #[arg(long,value_parser=["8","12","15"],default_value="15")]
-        joc_objects: String,
+        #[arg(long,value_parser=object_count_parser(),default_value="15")]
+        joc_objects: JocObjectCount,
         /// Native flat7x Surround EX metadata: 0 unspecified, 1 not encoded (default), 2 encoded.
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=2))]
         surround_ex: Option<u8>,
@@ -76,10 +81,10 @@ mod command {
         #[arg(value_name = "OUTPUT.ec3", required_unless_present = "job_xml")]
         output: Option<PathBuf>,
         /// Carrier bitrate (D0 for paired streams). Defaults to 1024 kbps.
-        #[arg(long, value_name = "KBPS", value_parser = ["384", "448", "576", "640", "768", "1024"])]
+        #[arg(long, value_name = "KBPS", value_parser = carrier_rate_parser())]
         data_rate: Option<String>,
         /// Total bitrate for paired elementary streams or the CMAF track.
-        #[arg(long, value_name = "KBPS", conflicts_with = "data_rate", value_parser = ["1024", "1088", "1216", "1280", "1408", "1536", "1664"])]
+        #[arg(long, value_name = "KBPS", conflicts_with = "data_rate", value_parser = total_rate_parser(true))]
         total_rate: Option<String>,
         /// Select idx0 through idx4; flat7x is an alias for idx1. Defaults to idx3.
         #[arg(long, value_name = "LAYOUT", value_parser = joc_layout_parser())]
@@ -191,8 +196,6 @@ mod command {
                     eprintln!("--total-rate requires a paired stream (idx1, idx2 or idx4)");
                     return ExitCode::from(2);
                 }
-                use jocforge::encode_request::BlockPartition;
-                use jocforge_application::meter_source_bridge::EmdfCarriageProfile;
                 let partition = args.block_partition.unwrap_or(BlockPartition::Six);
                 let auxdata =
                     ac3_core || matches!(args.carriage.as_deref(), Some("auxdata" | "etsi"));
@@ -206,14 +209,12 @@ mod command {
                 } else if args.emdf_profile.is_some()
                     || args.etsi_strict
                     || compose
-                    || layout.uses_height_pair()
-                    || layout == JocReconstructionLayout::FivePointOneWithoutPhase
+                    || layout.default_emdf_signalling() == EmdfCarriageProfile::EtsiEmdf
                 {
                     EmdfCarriageProfile::EtsiEmdf
                 } else {
                     EmdfCarriageProfile::DeployedCompat
                 };
-                use jocforge::encode_request::{LfeOwner, SubstreamPlan};
                 let topology = if cmaf {
                     let rate = args
                         .total_rate
@@ -294,25 +295,19 @@ mod command {
                                     args.data_rate.as_deref().unwrap_or("1024"),
                                 )
                             },
-                            |s| CodecRateProfile::from_kbps(s.parse::<u32>().unwrap() - 640),
+                            paired_codec_rate,
                         )
                         .expect("validated bitrate");
-                    use jocforge::encode_request::{JocObjectCount, encode_native_with_ex};
-                    let count = match args.joc_objects.as_str() {
-                        "8" => JocObjectCount::Eight,
-                        "12" => JocObjectCount::Twelve,
-                        _ => JocObjectCount::Fifteen,
-                    };
                     encode_native_with_ex(
                         args.input.as_deref().unwrap(),
                         args.output.as_deref().unwrap(),
-                        count,
+                        args.joc_objects,
                         layout,
                         signalling,
                         rate,
                         mode,
                     )
-                } else if args.joc_objects != "15" {
+                } else if args.joc_objects != JocObjectCount::Fifteen {
                     if topology.is_some() || args.job_xml.is_some() {
                         eprintln!(
                             "8/12 JOC objects currently require native raw output and file input"
@@ -320,25 +315,17 @@ mod command {
                         return ExitCode::from(2);
                     }
                     let rate = if let Some(total) = args.total_rate.as_deref() {
-                        CodecRateProfile::from_kbps(
-                            total.parse::<u32>().expect("validated total bitrate") - 640,
-                        )
+                        paired_codec_rate(total)
                     } else {
                         CodecRateProfile::from_xml_token(
                             args.data_rate.as_deref().unwrap_or("1024"),
                         )
                     }
                     .expect("validated native bitrate");
-                    use jocforge::encode_request::JocObjectCount;
-                    let count = if args.joc_objects == "8" {
-                        JocObjectCount::Eight
-                    } else {
-                        JocObjectCount::Twelve
-                    };
                     jocforge::encode_request::encode_native_object_count(
                         args.input.as_deref().unwrap(),
                         args.output.as_deref().unwrap(),
-                        count,
+                        args.joc_objects,
                         layout,
                         signalling,
                         rate,
@@ -364,9 +351,7 @@ mod command {
                     let rate = if cmaf {
                         CodecRateProfile::Kbps640
                     } else if let Some(total) = args.total_rate {
-                        let kbps = total.parse::<u32>().expect("validated total bitrate");
-                        CodecRateProfile::from_kbps(kbps - 640)
-                            .expect("validated dependent bitrate")
+                        paired_codec_rate(&total).expect("validated dependent bitrate")
                     } else {
                         CodecRateProfile::from_xml_token(
                             args.data_rate.as_deref().unwrap_or(if ac3_core {
@@ -432,6 +417,46 @@ mod command {
             std::env::var_os("NO_COLOR").is_some(),
             std::env::var("TERM").ok().as_deref(),
         )
+    }
+
+    pub(crate) fn carrier_rate_parser() -> clap::builder::PossibleValuesParser {
+        clap::builder::PossibleValuesParser::new(
+            jocforge::encode_request::FILE_PRESETS
+                .iter()
+                .filter(|(layout, _, _)| layout.uses_five_carriers())
+                .map(|(_, kbps, _)| kbps.to_string()),
+        )
+    }
+
+    pub(crate) fn object_count_parser()
+    -> impl clap::builder::TypedValueParser<Value = JocObjectCount> {
+        use clap::builder::{PossibleValuesParser, TypedValueParser};
+        PossibleValuesParser::new(["8", "12", "15"]).map(|value| match value.as_str() {
+            "8" => JocObjectCount::Eight,
+            "12" => JocObjectCount::Twelve,
+            _ => JocObjectCount::Fifteen,
+        })
+    }
+
+    pub(crate) fn total_rate_parser(cmaf: bool) -> clap::builder::PossibleValuesParser {
+        let mut rates: Vec<_> = jocforge::encode_request::FILE_PRESETS
+            .iter()
+            .filter(|(layout, _, _)| layout.uses_seven_carriers())
+            .map(|(_, total, _)| *total)
+            .collect();
+        if cmaf {
+            rates.push(1536);
+            rates.sort_unstable();
+        }
+        clap::builder::PossibleValuesParser::new(rates.into_iter().map(|rate| rate.to_string()))
+    }
+
+    pub(crate) fn paired_codec_rate(total: &str) -> Option<CodecRateProfile> {
+        let total = total.parse::<u16>().ok()?;
+        jocforge::encode_request::FILE_PRESETS
+            .iter()
+            .find(|(layout, kbps, _)| layout.uses_seven_carriers() && *kbps == total)
+            .map(|(_, _, rate)| *rate)
     }
 
     fn should_use_color(is_tty: bool, no_color: bool, term: Option<&str>) -> bool {
