@@ -195,6 +195,8 @@ def check_unsafe_boundary(root):
 
   'crates/jocforge-wasm/src/ffi.rs',
 
+  'crates/jocforge-capi/src/pcm_host.rs',
+
  }
 
  unsafe_paths=set();allow_sites=[];code_by_path={}
@@ -209,7 +211,7 @@ def check_unsafe_boundary(root):
 
   for match in allow_pattern.finditer(code):allow_sites.append((relative,match.group('inner')=='!'))
 
- ck(unsafe_paths==exception_paths,'unsafe Rust may appear only in the append receipt issuer, trusted append callsite, Windows rename module, and the browser OPFS host reader')
+ ck(unsafe_paths==exception_paths,'unsafe Rust must stay inside the enumerated append, OS, browser, and native PCM host boundaries: '+repr(sorted(unsafe_paths ^ exception_paths)))
 
  expected_allow_sites=[
 
@@ -227,6 +229,7 @@ def check_unsafe_boundary(root):
   ('crates/jocforge-pipeline/src/output_publication.rs',False),
 
   ('crates/jocforge-wasm/src/ffi.rs',True),
+  ('crates/jocforge-capi/src/pcm_host.rs',True),
 
  ]
 
@@ -246,7 +249,16 @@ def check_unsafe_boundary(root):
 
  ck(re.search(r'(?m)^\s*#!\s*\[\s*allow\s*\(\s*unsafe_code\s*\)\s*\]',windows_code) is not None and len(re.findall(r'\bunsafe\s*\{',windows_code))==2,'Windows rename unsafe code stays inside one explicitly allowed module and its two audited Win32 calls')
 
- for crate in ('jocforge-domain','jocforge-application','jocforge-pipeline','jocforge-cli','jocforge-wasm'):
+ pcm_host=code_by_path['crates/jocforge-capi/src/pcm_host.rs']
+ header=(root/'crates/jocforge-capi/include/jocforge_pcm.h').read_text(encoding='utf-8')
+ exports={'jocforge_pcm_'+name for name in ('open','destroy','push_interleaved','push_planar','pull','finish','cancel','reset','seek','latency')}
+ ffi_functions=re.findall(r'#\s*\[unsafe\(no_mangle\)\]\s*pub\s+unsafe\s+extern\s+fn\s+(\w+)\s*\(',pcm_host)
+ foreign_functions=re.findall(r'\bpub\s+(?:unsafe\s+)?extern\s+fn\s+(\w+)\s*\(',pcm_host)
+ declarations=re.findall(r'(?m)^\s*(?:int32_t|void)\s+(jocforge_pcm_\w+)\s*\(',header)
+ ck(sorted(ffi_functions)==sorted(exports)==sorted(declarations)==sorted(foreign_functions),'native PCM exports must match the C header and audited host entry points')
+ ck(re.search(r'#!\s*\[deny\(unsafe_op_in_unsafe_fn\)\]',pcm_host) and 'catch_unwind' in pcm_host and 'record_durable_io_success' not in pcm_host and 'record_flat7x_pair_io_success' not in pcm_host,'native PCM host code must isolate explicit unsafe operations from output durability authority')
+
+ for crate in ('jocforge-domain','jocforge-application','jocforge-pipeline','jocforge-cli','jocforge-wasm','jocforge-capi'):
 
   manifest=tomllib.loads((root/f'crates/{crate}/Cargo.toml').read_text(encoding='utf-8'))
 
@@ -8424,7 +8436,9 @@ def check_f15_source_au_projection(root,d):
 
  verify=lambda p,m,h:hashlib.sha256((p/'MANIFEST.json').read_bytes()).hexdigest()==h and m['files'] and all((p/f['file']).is_file()and(p/f['file']).stat().st_size==f['bytes']and hashlib.sha256((p/f['file']).read_bytes()).hexdigest()==f['sha256']for f in m['files'])
 
- projection_body=code.split('fn au_for_source(',1)[1].split('/// Binds metadata EOF',1)[0]
+ projection=re.search(r'(?ms)^fn au_for_source\(.*?^\}',rust_code_without_comments(code))
+ ck(projection is not None,'F15 AU projection function must be present')
+ projection_body=projection.group()
 
  ck(verify(clock_package,clock_manifest,expected_clock)and verify(frame_package,frame_manifest,expected_frame)and item['implementation_status']=='LOCALLY_VERIFIED_SOURCE0_1_SUPPRESSION_AND_SOURCE2_TO_AU0__ROOT_COMMIT_OPEN'and item['implementation_files']==[source_file]and item['test_modules']==[test_file]and source_paths_in(item['implementation_inventory']) == [source_file]and source_paths_in(item['test_inventory']) == [test_file]and item['parameters']['source_transaction_manifest_sha256']==expected_clock and item['parameters']['frame_assembly_manifest_sha256']==expected_frame and 'publication_for_source(source_index)' in projection_body and 'checked_sub(2)' not in projection_body and 'f15_publication_uses_the_approved_source_to_au_clock_projection' in test and item['not_run']and 'GTC SourceTransaction' in item['not_run'][0],'F15 publication derives AU index from the approved typed source clock; frame/durable/parent gates remain open')
 
@@ -8508,7 +8522,7 @@ def check_f13_measurement_selection(root,d):
 
  ck('Id1PreferredValue::from_public_result_kind(receipt.public_result_kind())'in config and 'i64::from(preferred_value.value())'in config and 'receipt.gating_kind().is_dialogue()'not in config and 'from_measurement_i32'not in config and 'public_result_domain_separates_internal_level_from_id1_preferred'in test_text and 'ungated_public_result_kind_maps_preferred_false'in (root/expected_tests[2]).read_text(encoding='utf-8')and 'strict_i32_booleanization_matches_all_input_only_controls'in test and 'processor_i32_remap_then_booleanization_matches_all_input_only_controls'in test and all(name in test_text for name in aggregation_ids),'F13 final model receipt kind flows through the typed public domain to ID1 preferred')
 
- owner_text=(root/'crates/jocforge-domain/src/joc/emdf/metadata_owner.rs').read_text(encoding='utf-8');owner_code=rust_code_without_comments(owner_text);source_call_fields=owner_code.split('struct MetadataSourceCall {',1)[1].split('}',1)[0];stage_input_fields=owner_code.split('pub struct MetadataStageInput {',1)[1].split('}',1)[0];process_pos=owner_text.index('fn process_source(');process_prefix=owner_text[max(0,process_pos-80):process_pos];owner_test_text=(root/'crates/jocforge-domain/src/joc/emdf/metadata_owner/tests.rs').read_text(encoding='utf-8');ck('pub fn new(' in owner_code and 'id1_configuration: Id1MeasurementConfiguration' in owner_code and 'id1_configuration: self.id1_configuration.clone()' in owner_code and 'config: self.id1_configuration.json_values()' in owner_code and 'self.id1_configuration.programme_id()' in owner_code and 'reset_for_attempt(' in owner_code and 'id1_configuration: Id1MeasurementConfiguration' in owner_code.split('pub fn reset_for_attempt(',1)[1].split(') ->',1)[0] and 'id1_configuration:' not in stage_input_fields and '#[cfg(test)]' in process_prefix and 'id1_configuration(1)' in owner_test_text and 'programme_configuration' in owner_test_text and 'typed_metadata_programme_reuses_one_public_kind_configuration_until_eof' in owner_test_text,'F13 final programme config is pinned once in the model owner; raw vector adapter is test-only')
+ owner_text=(root/'crates/jocforge-domain/src/joc/emdf/metadata_owner.rs').read_text(encoding='utf-8');owner_code=rust_code_without_comments(owner_text);source_call_fields=owner_code.split('struct MetadataSourceCall {',1)[1].split('}',1)[0];stage_input_fields=owner_code.split('pub struct MetadataStageInput {',1)[1].split('}',1)[0];process_pos=owner_text.index('fn process_source(');process_prefix=owner_text[max(0,process_pos-80):process_pos];owner_test_text=(root/'crates/jocforge-domain/src/joc/emdf/metadata_owner/tests.rs').read_text(encoding='utf-8');ck('pub fn new(' in owner_code and 'id1_configuration: Id1MeasurementConfiguration' in owner_code and 'id1_configuration: self.id1_configuration.clone()' in owner_code and 'config: self.id1_configuration.json_values()' in owner_code and 'self.id1_configuration.programme_id()' in owner_code and 'reset_for_attempt(' in owner_code and 'id1_configuration: Id1ProgrammeConfiguration' in owner_code.split('pub struct MetadataOwner {',1)[1].split('}',1)[0] and 'id1_configuration: impl Into<Id1ProgrammeConfiguration>' in owner_code.split('pub fn reset_for_attempt(',1)[1].split(') ->',1)[0] and 'id1_configuration:' not in stage_input_fields and '#[cfg(test)]' in process_prefix and 'id1_configuration(1)' in owner_test_text and 'programme_configuration' in owner_test_text and 'typed_metadata_programme_reuses_one_public_kind_configuration_until_eof' in owner_test_text,'F13 final programme config is pinned once in the model owner; raw vector adapter is test-only')
 
  owner_source=rust_code_without_comments((root/expected_files[4]).read_text(encoding='utf-8'));source_call_fields=owner_source.split('struct MetadataSourceCall {',1)[1].split('}',1)[0];stage_input_fields=owner_source.split('pub struct MetadataStageInput {',1)[1].split('}',1)[0];owner_tests_text=(root/expected_tests[3]).read_text(encoding='utf-8');ck('id1_configuration: Id1MeasurementConfiguration'in owner_source and 'id1_configuration: self.id1_configuration.clone()'in owner_source and 'config: self.id1_configuration.json_values()'in owner_source and 'config: Vec<Value>' in source_call_fields and 'id1_configuration:' not in stage_input_fields and 'fn id1_configuration(attempt: u64)'in owner_tests_text and 'owner_for_attempt(1)'in owner_tests_text and '.reset_for_attempt(crate::transaction::AttemptId::new(1), retry_configuration)'in owner_tests_text and 'let retry_configuration = id1_configuration(1)'in owner_tests_text and 'programme_configuration' in owner_tests_text,'F13 metadata owner stores one model ID1 config across sources and restarts cold with a new attempt value')
 
@@ -16003,7 +16017,9 @@ def check_fixed_channel_reader(root):
     ck('modfixed_channel_targets;' in reader and
        'pub(crate)usefixed_channel_targets::stage_fixed_channel_targets;' in reader and
        'stage_reader_target_with_sources(state,&input,ReaderTargetPass::Main,ReaderSources::FixedChannels(scene),' in adapter and
-       'stage_fixed_channel_targets(&self.reader,&self.scene,&lineage,self.source_sha256,previous,&current.samples,' in renderer and
+       'stage_fixed_channel_targets(&self.reader,&self.scene,&lineage,self.source.source_axis_digest(&current,phase),previous,&current.samples,' in renderer and
+       'Self::OfflineResource(digest)=>digest' in renderer and
+       'forsamplein&input.samples{hash.update(sample.to_le_bytes());}' in renderer and
        'reader.into_parent_parts()' in renderer,
        'fixed channel renderer consumes the typed main reader proposal for the current scene and PCM windows')
 
@@ -16893,7 +16909,9 @@ def run(root=ROOT):
 
  ck(all(name in notices and checksum in notices for name,checksum in [('num-bigint','a5e44f723f1133c9deac646763579fdb3ac745e418f2a7af9cd0c431da1f20b9'),('num-integer','7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b'),('num-traits','071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841'),('autocfg','f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53'),('roxmltree','f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb')]),'third-party and transitive dependency notices')
 
- deps={'domain':{'num-bigint','sha2','serde_json','roxmltree','serde','rayon','multiversion'},'application':{'jocforge-domain','sha2','serde_json'},'io':{'jocforge-domain','sha2','serde_json'},'pipeline':{'jocforge-application','jocforge-io','fs2','tempfile','serde','serde_json','sha2'},'cli':{'jocforge-application','jocforge-pipeline','clap','clap_complete'},'validation':{'jocforge-domain','jocforge-application','jocforge-io'},'wasm':{'jocforge-domain','jocforge-application','jocforge-io','jocforge-pipeline'}}
+ deps={'domain':{'num-bigint','sha2','serde_json','roxmltree','serde','rayon','multiversion'},'application':{'jocforge-domain','sha2','serde_json'},'io':{'jocforge-domain','sha2','serde_json'},'pipeline':{'jocforge-application','jocforge-io','fs2','tempfile','serde','serde_json','sha2'},'cli':{'jocforge-application','jocforge-pipeline','clap','clap_complete'},'validation':{'jocforge-domain','jocforge-application','jocforge-io'},'wasm':{'jocforge-domain','jocforge-application','jocforge-io','jocforge-pipeline'},'capi':{'jocforge-pipeline'}}
+ workspace=tomllib.loads((root/'Cargo.toml').read_text(encoding='utf-8'))['workspace']
+ ck(set(workspace['members'])=={'crates/jocforge-'+name for name in deps},'dependency checks must cover every workspace member')
 
  approved_fallback_source_files={path for entry in es if entry['functional_id']=='F03S' for direct in entry.get('direct_slices',[]) if direct.get('slice_id')in('outer-energy-fallback','source-geometry-to-compact-outer-matrix') for path in direct.get('implementation_files',[])}
 
@@ -16902,7 +16920,7 @@ def run(root=ROOT):
  for n,w in deps.items():
 
   c=root/'crates'/f'jocforge-{n}';cfg=tomllib.loads((c/'Cargo.toml').read_text(encoding='utf-8'));declared=set(cfg.get('dependencies',{}));
-  if n in ('cli','pipeline'):
+  if n in ('cli','pipeline','capi'):
    [declared.update(spec.get('dependencies',{})) for spec in cfg.get('target',{}).values()]
   ck(declared==w,'dependency '+n);ck((c/'build.rs').exists()==(n=='pipeline'),'provider embedding build script belongs to the pipeline crate')
 
