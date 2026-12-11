@@ -318,6 +318,7 @@ name = "jocforge-pipeline"
 version = "1.2.1"
 dependencies = [
  "fs2",
+ "getrandom",
  "jocforge-application",
  "jocforge-domain",
  "jocforge-io",
