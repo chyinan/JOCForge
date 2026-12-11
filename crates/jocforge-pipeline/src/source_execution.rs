@@ -1071,7 +1071,7 @@ fn encode_pair(
         i0_frame: &i0_frame,
         d0_frame: &d0_frame_candidate,
         f13_metadata: metadata_source,
-        f14k_source: f14k_source,
+        f14k_source,
         keyless_integrity: providers.keyless_integrity(),
     })
     .map_err(|error| {

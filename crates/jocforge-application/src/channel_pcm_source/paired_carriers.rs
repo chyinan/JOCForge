@@ -37,6 +37,7 @@ use jocforge_domain::{
 };
 
 /// The delayed, aligned PCM carriers produced for one source index by the fixed-channel renderer.
+#[derive(Clone, Copy)]
 pub struct ChannelPairInput<'a> {
     pub mix: &'a Flat7xSceneMix,
     pub extent: Flat7xD0PcmSourceExtent,

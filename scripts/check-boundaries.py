@@ -16017,7 +16017,8 @@ def check_fixed_channel_reader(root):
     ck('modfixed_channel_targets;' in reader and
        'pub(crate)usefixed_channel_targets::stage_fixed_channel_targets;' in reader and
        'stage_reader_target_with_sources(state,&input,ReaderTargetPass::Main,ReaderSources::FixedChannels(scene),' in adapter and
-       'stage_fixed_channel_targets(&self.reader,&self.scene,&lineage,self.source.source_axis_digest(&current,phase),previous,&current.samples,' in renderer and
+       'letlineage=&current.lineage;' in renderer and
+       'stage_fixed_channel_targets(&self.reader,&self.scene,lineage,self.source.source_axis_digest(&current,phase),previous,&current.samples,' in renderer and
        'Self::OfflineResource(digest)=>digest' in renderer and
        'forsamplein&input.samples{hash.update(sample.to_le_bytes());}' in renderer and
        'reader.into_parent_parts()' in renderer,

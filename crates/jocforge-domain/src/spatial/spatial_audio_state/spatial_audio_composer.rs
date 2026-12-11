@@ -57,6 +57,7 @@ impl ReaderAttemptBinding {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct SpatialAudioJocProviders<'a> {
     functional: &'a QmfReceiverFunctionalProvider,
     blend: &'a ValidatedWindowQ15Provider,

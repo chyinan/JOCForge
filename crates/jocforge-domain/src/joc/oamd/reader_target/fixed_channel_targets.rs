@@ -147,7 +147,7 @@ mod tests {
             let mut reversed_state = ReaderTargetState::cold();
             for generation in 0..4 {
                 let lineage = lineage(generation);
-                let stage = stage_fixed_channel_targets(
+                let canonical_update = stage_fixed_channel_targets(
                     &state, &canonical, &lineage, [1; 32], &samples, &samples,
                 )
                 .unwrap();
@@ -160,8 +160,8 @@ mod tests {
                     &samples,
                 )
                 .unwrap();
-                assert_eq!(stage.next_state(), other.next_state());
-                let active = stage.delivered_controls.active_target_slots();
+                assert_eq!(canonical_update.next_state(), other.next_state());
+                let active = canonical_update.delivered_controls.active_target_slots();
                 assert_eq!(active.len() + 1, canonical.channels().len());
                 for channel in canonical.channels() {
                     if let Some(target) = channel.speaker().target_slot() {
@@ -175,27 +175,27 @@ mod tests {
                             ChannelRoute::StaticObject { object_id, xyz } => (object_id, xyz),
                             ChannelRoute::DirectLfe => unreachable!(),
                         };
-                        assert_eq!(stage.next_state().current_ids[target], u32::from(id));
+                        assert_eq!(canonical_update.next_state().current_ids[target], u32::from(id));
                         assert_eq!(
-                            stage.next_state().current_xyz_words[target * 3..target * 3 + 3],
+                            canonical_update.next_state().current_xyz_words[target * 3..target * 3 + 3],
                             xyz.map(f32::to_bits)
                         );
                     }
                 }
                 if generation >= 2 {
-                    let receipt = stage.pending_receipt().unwrap();
+                    let receipt = canonical_update.pending_receipt().unwrap();
                     let reversed_receipt = other.pending_receipt().unwrap();
                     assert_eq!(receipt.id11_body(), reversed_receipt.id11_body());
-                    assert!(!receipt.id11_body().is_empty());
+                    assert_ne!(receipt.id11_body().len(), 0);
                     assert_eq!(receipt.target_words(), reversed_receipt.target_words());
                     assert_eq!(
                         receipt.target_words()[..6],
                         [0, 0, 0, 1.0f32.to_bits(), 0, 0]
                     );
                 } else {
-                    assert!(stage.pending_receipt().is_none());
+                    assert!(canonical_update.pending_receipt().is_none());
                 }
-                (state, _) = stage.into_parts_for_test();
+                (state, _) = canonical_update.into_parts_for_test();
                 (reversed_state, _) = other.into_parts_for_test();
             }
         }

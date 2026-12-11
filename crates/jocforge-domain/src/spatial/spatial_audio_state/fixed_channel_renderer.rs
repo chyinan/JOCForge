@@ -180,7 +180,8 @@ impl FixedChannelRenderer {
         {
             return Err(FixedChannelRenderError::CallbackOrder);
         }
-        let current = ChannelBlock::from_pcm(&self.scene, lineage.clone(), pcm_rows)?;
+        let current = ChannelBlock::from_pcm(&self.scene, lineage, pcm_rows)?;
+        let lineage = &current.lineage;
         if phase != CallbackPhase::Normal && current.samples.iter().any(|&sample| sample != 0.0) {
             return Err(FixedChannelRenderError::DrainInput);
         }
@@ -194,7 +195,7 @@ impl FixedChannelRenderer {
         let reader = stage_fixed_channel_targets(
             &self.reader,
             &self.scene,
-            &lineage,
+            lineage,
             self.source.source_axis_digest(&current, phase),
             previous,
             &current.samples,

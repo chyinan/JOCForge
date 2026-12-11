@@ -462,7 +462,7 @@ impl PreparedJobInputIdentity {
         match &self.provenance {
             InputProvenance::Pcm { source, .. } => Some(source.scene()),
             InputProvenance::Stream { scene, .. } => Some(&scene.0),
-            _ => None,
+            InputProvenance::Adm(_) => None,
         }
     }
 
@@ -478,7 +478,7 @@ impl PreparedJobInputIdentity {
         match &self.provenance {
             InputProvenance::Pcm { drc_profiles, .. }
             | InputProvenance::Stream { drc_profiles, .. } => Some(*drc_profiles),
-            _ => None,
+            InputProvenance::Adm(_) => None,
         }
     }
 }

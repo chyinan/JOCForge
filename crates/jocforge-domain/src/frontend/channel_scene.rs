@@ -151,7 +151,7 @@ impl FromStr for ChannelLayout {
 impl ChannelLayout {
     /// Canonical PCM order when the caller chooses this layout's order.
     pub fn speakers(self) -> &'static [SpeakerRole] {
-        use SpeakerRole::*;
+        use SpeakerRole::{FrontLeft, FrontRight, FrontCenter, Lfe, SideLeft, SideRight, BackLeft, BackRight, TopMiddleLeft, TopMiddleRight, TopFrontLeft, TopFrontRight, TopBackLeft, TopBackRight, WideLeft, WideRight};
         match self {
             Self::FiveOne => &[FrontLeft, FrontRight, FrontCenter, Lfe, SideLeft, SideRight],
             Self::SevenOne => &[
@@ -269,7 +269,7 @@ impl ChannelLayout {
 impl SpeakerRole {
     /// Identity of the established P15 spatial target, independent of physical order.
     pub fn target_slot(self) -> Option<usize> {
-        use SpeakerRole::*;
+        use SpeakerRole::{FrontLeft, FrontRight, FrontCenter, Lfe, SideLeft, SideRight, BackLeft, BackRight, WideLeft, WideRight, TopFrontLeft, TopFrontRight, TopMiddleLeft, TopMiddleRight, TopBackLeft, TopBackRight};
         Some(match self {
             FrontLeft => 0,
             FrontRight => 1,
@@ -291,7 +291,7 @@ impl SpeakerRole {
     }
 
     fn bed_id(self) -> Option<u8> {
-        use SpeakerRole::*;
+        use SpeakerRole::{FrontLeft, FrontRight, FrontCenter, Lfe, SideLeft, SideRight, BackLeft, BackRight, TopMiddleLeft, TopMiddleRight};
         Some(match self {
             FrontLeft => 0,
             FrontRight => 1,
