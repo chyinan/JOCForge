@@ -6,7 +6,8 @@ mod index;
 mod source_time_range;
 
 pub use clock::{
-    ClockError, ProgrammeCounts, PublicationDisposition, PublishedConsumption, programme_counts,
+    ClockError, PCM_CODEC_DELAY_SAMPLES, PcmPresentationTiming, ProgrammeCounts,
+    PublicationDisposition, PublishedConsumption, pcm_programme_counts, programme_counts,
     publication_for_source, source_for_callback,
 };
 pub use index::{

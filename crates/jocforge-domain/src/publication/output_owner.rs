@@ -179,6 +179,45 @@ impl OutputConfiguration {
         product_name: &str,
         source_samples: u64,
     ) -> Result<Self, OutputOwnerError> {
+        let published_aus = source_samples.div_ceil(SOURCE_FRAME_SAMPLES);
+        Self::with_published_aus(
+            provider,
+            attempt_id,
+            product_name,
+            source_samples,
+            published_aus,
+        )
+    }
+
+    /// Keeps the physical input extent and includes codec delay in the published AU budget.
+    pub fn for_fixed_pcm(
+        provider: OutputProvider,
+        attempt_id: &str,
+        product_name: &str,
+        source_samples: u64,
+    ) -> Result<Self, OutputOwnerError> {
+        let timing = crate::timeline::PcmPresentationTiming::new(source_samples).map_err(
+            |error| match error {
+                crate::timeline::ClockError::ZeroSampleCount => OutputOwnerError::EmptyProgramme,
+                crate::timeline::ClockError::ArithmeticOverflow => OutputOwnerError::CountOverflow,
+            },
+        )?;
+        Self::with_published_aus(
+            provider,
+            attempt_id,
+            product_name,
+            source_samples,
+            timing.published_aus(),
+        )
+    }
+
+    fn with_published_aus(
+        provider: OutputProvider,
+        attempt_id: &str,
+        product_name: &str,
+        source_samples: u64,
+        published_aus: u64,
+    ) -> Result<Self, OutputOwnerError> {
         let profile_id = provider.profile_id;
         if profile_id.is_empty() {
             return Err(OutputOwnerError::ProviderProfile);
@@ -216,11 +255,6 @@ impl OutputConfiguration {
             }
         }
 
-        let quotient = source_samples / SOURCE_FRAME_SAMPLES;
-        let remainder = u64::from(source_samples % SOURCE_FRAME_SAMPLES != 0);
-        let published_aus = quotient
-            .checked_add(remainder)
-            .ok_or(OutputOwnerError::CountOverflow)?;
         let expected_sources = published_aus
             .checked_add(SUPPRESSED_SOURCES)
             .ok_or(OutputOwnerError::CountOverflow)?;
