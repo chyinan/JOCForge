@@ -7,7 +7,7 @@ use crate::{
     analysis::source_frame::SharedAnalysisIdentity,
     analysis::structure_refresh::{F07_BLOCKS_PER_FRAME, F07_FULLBAND_LANES},
     codec::frame_size::Eac3FrameSize,
-    integrity::crc16::eac3_crc16,
+    integrity::{crc16::eac3_crc16, programme_owner::IntegrityF12SourceReceipts},
     publication::{OutputSourceAfterProposal, OutputSourceCommitReceipt},
     timeline::{CodecSourceIndex, FrontendCallbackIndex, PublishedAuIndex, source_for_callback},
     transaction::{
@@ -362,6 +362,50 @@ impl CodecOwnerRoot {
             return Err(CodecOwnerStageError::D0HistoryUnavailable);
         }
         validate_publication(accepted_frame, output_after)?;
+        self.propose_after_source(accepted_frame, current_short_flags, d0_history_after)
+    }
+
+    /// Stages an independent stream frame using the integrity owner's completed AU evidence.
+    pub fn stage_stream_source(
+        &self,
+        accepted_frame: &AcceptedCodecFrame,
+        current_short_flags: &CodecShortFlags,
+        integrity: &IntegrityF12SourceReceipts,
+    ) -> Result<CodecOwnerProposal, CodecOwnerStageError> {
+        if self.codec_rate != accepted_frame.codec_rate || self.d0_overlap_history.is_some() {
+            return Err(CodecOwnerStageError::FrameProfileMismatch);
+        }
+        let au = integrity.au();
+        let dispatch = integrity.dispatch();
+        let identity = au.identity();
+        let source = accepted_frame.source_index;
+        let published = source
+            .value()
+            .checked_sub(SUPPRESSED_SOURCE_COUNT)
+            .map(PublishedAuIndex::new);
+        if self.generation.value() != source.value()
+            || identity != integrity.source().identity()
+            || identity != dispatch.identity()
+            || identity.attempt != accepted_frame.attempt_id.value()
+            || identity.source_index != source
+            || identity.au_index != published
+            || au.published() != published.is_some()
+            || au.crc_residual() != 0
+            || au.frame_sha256().as_bytes() != accepted_frame.frame_sha256()
+            || dispatch.frame_sha256() != au.frame_sha256()
+            || dispatch.frame_bytes() != accepted_frame.frame_bytes as usize
+        {
+            return Err(CodecOwnerStageError::SourceIdentityMismatch);
+        }
+        self.propose_after_source(accepted_frame, current_short_flags, None)
+    }
+
+    fn propose_after_source(
+        &self,
+        accepted_frame: &AcceptedCodecFrame,
+        current_short_flags: &CodecShortFlags,
+        d0_history_after: Option<&Flat7xD0OverlapHistory>,
+    ) -> Result<CodecOwnerProposal, CodecOwnerStageError> {
         let next_generation = self
             .generation
             .0
