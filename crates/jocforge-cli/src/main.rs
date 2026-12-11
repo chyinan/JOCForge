@@ -15,7 +15,12 @@ mod command {
         builder::styling::{RgbColor, Styles},
     };
     use clap_complete::Shell;
-    use jocforge_application::meter_source_bridge::{CodecRateProfile, JocReconstructionLayout};
+    use jocforge::encode_request::{
+        BlockPartition, JocObjectCount, LfeOwner, SubstreamPlan, encode_native_with_ex,
+    };
+    use jocforge_application::meter_source_bridge::{
+        CodecRateProfile, EmdfCarriageProfile, JocReconstructionLayout,
+    };
     use std::{fmt::Write as _, io::IsTerminal, path::PathBuf, process::ExitCode};
 
     const ROOT_LOGO: &str = r"     ██╗ ██████╗  ██████╗███████╗ ██████╗ ██████╗  ██████╗ ███████╗
@@ -51,7 +56,7 @@ mod command {
         #[command(
             after_help = "Flat7x and idx2 default to 1664 kbps (640 kbps I0 + 1024 kbps D0). Use a .candidate.ec3 file in a new empty attempt directory. XML jobs support ADM BWF input and raw EC-3 output."
         )]
-        Encode(EncodeArgs),
+        Encode(Box<EncodeArgs>),
         /// Generate a completion script for your shell.
         Completions { shell: Shell },
     }
@@ -190,8 +195,6 @@ mod command {
                     eprintln!("--total-rate requires a paired stream (idx1, idx2 or idx4)");
                     return ExitCode::from(2);
                 }
-                use jocforge::encode_request::BlockPartition;
-                use jocforge_application::meter_source_bridge::EmdfCarriageProfile;
                 let partition = args.block_partition.unwrap_or(BlockPartition::Six);
                 let auxdata =
                     ac3_core || matches!(args.carriage.as_deref(), Some("auxdata" | "etsi"));
@@ -212,7 +215,6 @@ mod command {
                 } else {
                     EmdfCarriageProfile::DeployedCompat
                 };
-                use jocforge::encode_request::{LfeOwner, SubstreamPlan};
                 let topology = if cmaf {
                     let rate = args
                         .total_rate
@@ -296,7 +298,6 @@ mod command {
                             |s| CodecRateProfile::from_kbps(s.parse::<u32>().unwrap() - 640),
                         )
                         .expect("validated bitrate");
-                    use jocforge::encode_request::{JocObjectCount, encode_native_with_ex};
                     let count = match args.joc_objects.as_str() {
                         "8" => JocObjectCount::Eight,
                         "12" => JocObjectCount::Twelve,
@@ -328,7 +329,6 @@ mod command {
                         )
                     }
                     .expect("validated native bitrate");
-                    use jocforge::encode_request::JocObjectCount;
                     let count = if args.joc_objects == "8" {
                         JocObjectCount::Eight
                     } else {

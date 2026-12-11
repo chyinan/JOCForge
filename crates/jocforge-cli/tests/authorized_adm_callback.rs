@@ -489,7 +489,6 @@ fn authorized_adm_bwf_stages_one_main_output_oar_meter_probe() {
     let callback_provider_inputs = selected_main_spatial_callback_provider_inputs();
     run_authorized_initial_meter_callback(
         &prepared,
-        &resource,
         &parsed,
         frontend_candidate,
         normal_output,
@@ -874,11 +873,8 @@ fn authorized_adm_bwf_stages_complete_independent_meter_prepass_receipt() {
     assert_eq!(meter_root.canonical_sha256().unwrap(), meter_root_before);
 }
 
-// The callback probe keeps each separately supplied provider and input explicit.
-#[allow(clippy::too_many_arguments)]
 fn run_authorized_initial_meter_callback(
     prepared: &PreparedJobInput,
-    resource: &Arc<[u8]>,
     parsed: &jocforge_io::pcm::riff_pcm24::ParsedRiffPcm24<'_>,
     frontend_candidate: FrontendControlReplacementCandidate,
     normal_output: NormalControlSnapshotOutput,
@@ -904,7 +900,6 @@ fn run_authorized_initial_meter_callback(
     );
     stage_authorized_main_g2_receiver_candidate(
         prepared,
-        resource,
         parsed,
         &g1_candidates,
         providers,
@@ -1141,7 +1136,6 @@ fn cold_analysis_root_for_prepared_input(prepared: &PreparedJobInput) -> Box<Ana
 
 fn stage_authorized_main_g2_receiver_candidate(
     prepared: &PreparedJobInput,
-    resource: &Arc<[u8]>,
     parsed: &jocforge_io::pcm::riff_pcm24::ParsedRiffPcm24<'_>,
     g1: &AuthorizedMainSpatialContinuationCandidates,
     providers: &IndependentMeterG0Providers,
@@ -1216,19 +1210,15 @@ fn stage_authorized_main_g2_receiver_candidate(
         AttemptId::new(0),
         FrontendCallbackIndex::new(2),
     );
-    validate_drc_source_lineage(&prepared, &analysis_stage, &drc_callback_identity).unwrap();
+    validate_drc_source_lineage(prepared, &analysis_stage, &drc_callback_identity).unwrap();
     let mismatched_drc_callback_identity = CallbackLineageIdentity::new(
         prepared.programme_id().clone(),
         AttemptId::new(1),
         FrontendCallbackIndex::new(2),
     );
     assert_eq!(
-        validate_drc_source_lineage(
-            &prepared,
-            &analysis_stage,
-            &mismatched_drc_callback_identity,
-        )
-        .unwrap_err(),
+        validate_drc_source_lineage(prepared, &analysis_stage, &mismatched_drc_callback_identity,)
+            .unwrap_err(),
         DrcSourceBridgeError::AttemptIdentityMismatch
     );
     let joc_before = SelectedJocState::cold();
@@ -1549,7 +1539,7 @@ fn stage_authorized_initial_spatial_callback(
     assert_eq!(spatial_after.previous_current_rows_bits().len(), 48 * 1_536);
     assert_eq!(spatial_after.matrix_f32_bits().len(), 15 * 48);
     assert_eq!(audio_after.callback_index().value(), 1);
-    assert!(!audio_after.canonical_bytes().is_empty());
+    assert_ne!(audio_after.canonical_bytes().len(), 0);
     assert_ne!(audio_after.digest(), spatial_audio_before);
     assert_eq!(
         spatial_stage

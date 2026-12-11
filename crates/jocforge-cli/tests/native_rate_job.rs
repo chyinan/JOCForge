@@ -105,9 +105,9 @@ fn desktop_equivalent_custom_job_matches_explicit_native_cli_at_384() {
     .unwrap();
     let stream = fs::read(public).unwrap();
     assert_eq!(stream, fs::read(cli).unwrap());
-    assert!(!stream.is_empty());
+    assert_ne!(stream.len(), 0);
     let frames = stream.chunks_exact(1536);
-    assert!(frames.remainder().is_empty());
+    assert_eq!(frames.remainder().len(), 0);
     for frame in frames {
         assert_eq!(&frame[..2], &[0x0b, 0x77]);
         assert_eq!(frame[2] >> 3, 0); // 独立子流 0
