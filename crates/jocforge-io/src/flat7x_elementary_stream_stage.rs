@@ -12,7 +12,7 @@ use jocforge_domain::{
     codec::elementary_stream_composer::Flat7xElementaryStreamExtent,
     publication::{
         Flat7xElementaryStreamStageAfterProposal, Flat7xElementaryStreamStageProposal,
-        Flat7xElementaryStreamStageReceiptCandidate,
+        Flat7xElementaryStreamStageReceiptCandidate, Flat7xFileStageReceipt, Flat7xStreamVerifier,
     },
 };
 use sha2::{Digest, Sha256};
@@ -92,6 +92,87 @@ impl fmt::Display for Flat7xElementaryStreamStageIoError {
 }
 
 impl Error for Flat7xElementaryStreamStageIoError {}
+
+/// Copies and verifies a completed pair ledger with memory bounded by one AU and two readback buffers.
+pub fn stage_flat7x_file_to_file<'a>(
+    source: &mut File,
+    file: &mut File,
+    mut verifier: Flat7xStreamVerifier<'a>,
+) -> Result<Flat7xFileStageReceipt<'a>, Flat7xElementaryStreamStageIoError> {
+    use Flat7xElementaryStreamStageIoPhase::{
+        FileSync, Flush, Preflight, Readback, Write as WritePhase,
+    };
+    let io_error =
+        |phase| move |error: io::Error| Flat7xElementaryStreamStageIoError::from_io(phase, &error);
+    let failed = Flat7xElementaryStreamStageIoError::new;
+    let length = verifier.byte_length();
+    if source.metadata().map_err(io_error(Preflight))?.len() != length {
+        return Err(failed(
+            Preflight,
+            Flat7xElementaryStreamStageIoFailure::ProposalExtentMismatch,
+        ));
+    }
+    if file.seek(SeekFrom::End(0)).map_err(io_error(Preflight))? != 0 {
+        return Err(failed(
+            Preflight,
+            Flat7xElementaryStreamStageIoFailure::StagingLengthMismatch,
+        ));
+    }
+    source.rewind().map_err(io_error(Preflight))?;
+    let mut au = vec![0; verifier.au_bytes()];
+    let mut written = 0;
+    while written < length {
+        source.read_exact(&mut au).map_err(io_error(Preflight))?;
+        verifier.accept_access_unit(&au).map_err(|_| {
+            failed(
+                Preflight,
+                Flat7xElementaryStreamStageIoFailure::StageReceiptRejected,
+            )
+        })?;
+        file.write_all(&au).map_err(io_error(WritePhase))?;
+        written += au.len() as u64;
+    }
+    file.flush().map_err(io_error(Flush))?;
+    file.sync_all().map_err(io_error(FileSync))?;
+    if file.seek(SeekFrom::End(0)).map_err(io_error(Readback))? != length
+        || source.seek(SeekFrom::End(0)).map_err(io_error(Readback))? != length
+    {
+        return Err(failed(
+            Readback,
+            Flat7xElementaryStreamStageIoFailure::StagingLengthMismatch,
+        ));
+    }
+    source.rewind().map_err(io_error(Readback))?;
+    file.rewind().map_err(io_error(Readback))?;
+    let mut source_buffer = [0; 8192];
+    let mut read_buffer = [0; 8192];
+    let mut remaining = length;
+    let mut digest = Sha256::new();
+    while remaining > 0 {
+        let count = remaining.min(read_buffer.len() as u64) as usize;
+        source
+            .read_exact(&mut source_buffer[..count])
+            .map_err(io_error(Readback))?;
+        file.read_exact(&mut read_buffer[..count])
+            .map_err(io_error(Readback))?;
+        if source_buffer[..count] != read_buffer[..count] {
+            return Err(failed(
+                Readback,
+                Flat7xElementaryStreamStageIoFailure::ReadbackMismatch,
+            ));
+        }
+        digest.update(&read_buffer[..count]);
+        remaining -= count as u64;
+    }
+    verifier
+        .finish_file_stage(written, digest.finalize().into(), true, true)
+        .map_err(|_| {
+            failed(
+                Readback,
+                Flat7xElementaryStreamStageIoFailure::StageReceiptRejected,
+            )
+        })
+}
 
 #[derive(Debug)]
 struct StagingWriteEvidence {

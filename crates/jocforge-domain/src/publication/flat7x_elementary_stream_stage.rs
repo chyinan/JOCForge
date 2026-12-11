@@ -24,11 +24,184 @@ pub enum Flat7xElementaryStreamStageProposalError {
     StageReceiptReadbackHashMismatch,
 }
 
+/// Sequentially checks a file against the terminal I0/D0 ledger, one complete AU at a time.
+pub struct Flat7xStreamVerifier<'a> {
+    target: Flat7xI0D0TargetPlan,
+    finalize: &'a Flat7xAuFinalizeProposal,
+    next_au: usize,
+    hash: Sha256,
+}
+
+fn stream_byte_length(
+    target: Flat7xI0D0TargetPlan,
+    count: u64,
+) -> Result<u64, Flat7xElementaryStreamStageProposalError> {
+    if !target.is_supported() {
+        return Err(Flat7xElementaryStreamStageProposalError::UnsupportedTargetContext);
+    }
+    if count == 0 {
+        return Err(Flat7xElementaryStreamStageProposalError::ExtentMismatch);
+    }
+    count
+        .checked_mul(u64::from(target.aggregate_frame_bytes()))
+        .ok_or(Flat7xElementaryStreamStageProposalError::ExtentMismatch)
+}
+
+impl<'a> Flat7xStreamVerifier<'a> {
+    pub fn new(
+        target: Flat7xI0D0TargetPlan,
+        finalize_proposal: &'a Flat7xAuFinalizeProposal,
+    ) -> Result<Self, Flat7xElementaryStreamStageProposalError> {
+        let count = finalize_proposal.expected_access_units();
+        if stream_byte_length(target, count)? != finalize_proposal.durable_length()
+            || u64::try_from(finalize_proposal.ledger().len()).ok() != Some(count)
+        {
+            return Err(Flat7xElementaryStreamStageProposalError::ExtentMismatch);
+        }
+        if finalize_proposal.production_allowed() {
+            return Err(
+                Flat7xElementaryStreamStageProposalError::FinalizeProductionCapabilityUnexpected,
+            );
+        }
+        Ok(Self {
+            target,
+            finalize: finalize_proposal,
+            next_au: 0,
+            hash: Sha256::new(),
+        })
+    }
+    pub fn au_bytes(&self) -> usize {
+        self.target.aggregate_frame_bytes() as usize
+    }
+    pub const fn byte_length(&self) -> u64 {
+        self.finalize.durable_length()
+    }
+    pub fn attempt_id(&self) -> &str {
+        self.finalize.attempt_id()
+    }
+    pub const fn owner_generation(&self) -> u64 {
+        self.finalize.owner_generation()
+    }
+
+    pub fn accept_access_unit(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(), Flat7xElementaryStreamStageProposalError> {
+        let entry = self
+            .finalize
+            .ledger()
+            .get(self.next_au)
+            .ok_or(Flat7xElementaryStreamStageProposalError::ExtentMismatch)?;
+        let au_index = u32::try_from(self.next_au)
+            .map_err(|_| Flat7xElementaryStreamStageProposalError::ExtentMismatch)?;
+        let expected_au = u64::from(au_index);
+        let frame_bytes = self.target.aggregate_frame_bytes();
+        let frames = (
+            self.target.i0().frame_bytes(),
+            self.target.d0().frame_bytes(),
+        );
+        if bytes.len() != self.au_bytes()
+            || entry.au_index().value() != expected_au
+            || entry.offset() != expected_au * u64::from(frame_bytes)
+            || entry.length() != frame_bytes
+            || entry.frame_lengths() != frames
+            || entry.metadata_identity().2 != entry.au_index()
+            || entry.frame_crc_residuals() != (0, 0)
+        {
+            return Err(
+                Flat7xElementaryStreamStageProposalError::FinalizeLedgerMismatch { au_index },
+            );
+        }
+        let (i0, d0) = bytes.split_at(usize::from(frames.0));
+        let (i0_hash, d0_hash) = entry.frame_sha256();
+        let independent: [u8; 32] = Sha256::digest(i0).into();
+        let dependent: [u8; 32] = Sha256::digest(d0).into();
+        let aggregate: [u8; 32] = Sha256::digest(bytes).into();
+        if &independent != i0_hash || &dependent != d0_hash || &aggregate != entry.au_sha256() {
+            return Err(
+                Flat7xElementaryStreamStageProposalError::AccessUnitLedgerHashMismatch { au_index },
+            );
+        }
+        self.hash.update(bytes);
+        self.next_au += 1;
+        Ok(())
+    }
+
+    /// Finishes only when every ledger entry and the complete durable readback agree.
+    pub fn finish_file_stage(
+        self,
+        written: u64,
+        readback_sha256: [u8; 32],
+        file_flush_completed: bool,
+        file_sync_completed: bool,
+    ) -> Result<Flat7xFileStageReceipt<'a>, Flat7xElementaryStreamStageProposalError> {
+        if written != self.byte_length() || self.next_au != self.finalize.ledger().len() {
+            return Err(Flat7xElementaryStreamStageProposalError::StageReceiptExtentMismatch);
+        }
+        if !file_flush_completed || !file_sync_completed {
+            return Err(Flat7xElementaryStreamStageProposalError::StageReceiptDurabilityMissing);
+        }
+        let expected: [u8; 32] = self.hash.finalize().into();
+        if readback_sha256 != expected {
+            return Err(Flat7xElementaryStreamStageProposalError::StageReceiptReadbackHashMismatch);
+        }
+        Ok(Flat7xFileStageReceipt {
+            finalize: self.finalize,
+            readback_sha256,
+        })
+    }
+}
+
+/// Native file staging receipt for the exact programme attempt and terminal ledger generation.
+pub struct Flat7xFileStageReceipt<'a> {
+    finalize: &'a Flat7xAuFinalizeProposal,
+    readback_sha256: [u8; 32],
+}
+
+impl Flat7xFileStageReceipt<'_> {
+    pub fn attempt_id(&self) -> &str {
+        self.finalize.attempt_id()
+    }
+    pub const fn owner_generation(&self) -> u64 {
+        self.finalize.owner_generation()
+    }
+    pub const fn bytes_written(&self) -> u64 {
+        self.finalize.durable_length()
+    }
+    pub const fn readback_sha256(&self) -> &[u8; 32] {
+        &self.readback_sha256
+    }
+    pub const fn file_sync_completed(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod file_extent_tests {
+    use super::*;
+    #[test]
+    fn native_file_extent_spans_structural_bit_and_byte_counter_limits() {
+        let target = Flat7xI0D0TargetPlan::approved_contract();
+        let bytes = u64::from(target.aggregate_frame_bytes());
+        for threshold in [u64::from(u32::MAX) / 8, u64::from(u32::MAX)] {
+            let below = threshold / bytes;
+            assert_eq!(stream_byte_length(target, below).unwrap(), below * bytes);
+            assert_eq!(
+                stream_byte_length(target, below + 1).unwrap(),
+                (below + 1) * bytes
+            );
+            assert!((below + 1) * bytes > threshold);
+        }
+        assert!(stream_byte_length(target, u64::MAX).is_err());
+    }
+}
+
 #[must_use]
 pub struct Flat7xElementaryStreamStageProposal<'bytes, 'finalize> {
     target: Flat7xI0D0TargetPlan,
     stream_bytes: &'bytes [u8],
     extent: Flat7xElementaryStreamExtent,
+    verified_sha256: [u8; 32],
     finalize_proposal: &'finalize Flat7xAuFinalizeProposal,
 }
 
@@ -49,94 +222,21 @@ impl<'bytes, 'finalize> Flat7xElementaryStreamStageProposal<'bytes, 'finalize> {
         stream_bytes: &'bytes [u8],
         finalize_proposal: &'finalize Flat7xAuFinalizeProposal,
     ) -> Result<Self, Flat7xElementaryStreamStageProposalError> {
-        if !target.is_supported() {
-            return Err(Flat7xElementaryStreamStageProposalError::UnsupportedTargetContext);
-        }
-        if finalize_proposal.production_allowed() {
-            return Err(
-                Flat7xElementaryStreamStageProposalError::FinalizeProductionCapabilityUnexpected,
-            );
-        }
-        let access_unit_count = usize::try_from(finalize_proposal.expected_access_units())
-            .map_err(|_| Flat7xElementaryStreamStageProposalError::ExtentMismatch)?;
-        let extent = measure_flat7x_elementary_stream(target, access_unit_count)
-            .map_err(|_| Flat7xElementaryStreamStageProposalError::ExtentMismatch)?;
-        if finalize_proposal.durable_length() != u64::from(extent.byte_length())
-            || u64::try_from(finalize_proposal.ledger().len()).ok()
-                != Some(finalize_proposal.expected_access_units())
-            || stream_bytes.len()
-                != usize::try_from(extent.byte_length())
-                    .map_err(|_| Flat7xElementaryStreamStageProposalError::ExtentMismatch)?
-        {
+        let mut verifier = Flat7xStreamVerifier::new(target, finalize_proposal)?;
+        if u64::try_from(stream_bytes.len()).ok() != Some(verifier.byte_length()) {
             return Err(Flat7xElementaryStreamStageProposalError::ExtentMismatch);
         }
-
-        let i0_frame_bytes = usize::from(target.i0().frame_bytes());
-        let d0_frame_bytes = usize::from(target.d0().frame_bytes());
-        let au_frame_bytes = usize::try_from(target.aggregate_frame_bytes())
+        let extent = measure_flat7x_elementary_stream(target, finalize_proposal.ledger().len())
             .map_err(|_| Flat7xElementaryStreamStageProposalError::ExtentMismatch)?;
-        for (index, entry) in finalize_proposal.ledger().iter().enumerate() {
-            let au_index = u32::try_from(index)
-                .map_err(|_| Flat7xElementaryStreamStageProposalError::ExtentMismatch)?;
-            let au_index_u64 = u64::from(au_index);
-            let expected_offset = au_index_u64
-                .checked_mul(u64::from(target.aggregate_frame_bytes()))
-                .ok_or(Flat7xElementaryStreamStageProposalError::ExtentMismatch)?;
-            let expected_au_index = entry.au_index();
-            let expected_frames = (target.i0().frame_bytes(), target.d0().frame_bytes());
-            if expected_au_index.value() != au_index_u64
-                || entry.offset() != expected_offset
-                || entry.length() != target.aggregate_frame_bytes()
-                || entry.frame_lengths() != expected_frames
-                || entry.metadata_identity().2 != expected_au_index
-                || entry.frame_crc_residuals() != (0, 0)
-            {
-                return Err(
-                    Flat7xElementaryStreamStageProposalError::FinalizeLedgerMismatch { au_index },
-                );
-            }
-
-            let start = usize::try_from(expected_offset)
-                .map_err(|_| Flat7xElementaryStreamStageProposalError::ExtentMismatch)?;
-            let end = start
-                .checked_add(au_frame_bytes)
-                .ok_or(Flat7xElementaryStreamStageProposalError::ExtentMismatch)?;
-            let Some(au_bytes) = stream_bytes.get(start..end) else {
-                return Err(
-                    Flat7xElementaryStreamStageProposalError::FinalizeLedgerMismatch { au_index },
-                );
-            };
-            let i0_end = i0_frame_bytes;
-            let Some(i0_bytes) = au_bytes.get(..i0_end) else {
-                return Err(
-                    Flat7xElementaryStreamStageProposalError::FinalizeLedgerMismatch { au_index },
-                );
-            };
-            let Some(d0_bytes) = au_bytes.get(i0_end..i0_end + d0_frame_bytes) else {
-                return Err(
-                    Flat7xElementaryStreamStageProposalError::FinalizeLedgerMismatch { au_index },
-                );
-            };
-            let (independent_ledger_hash, dependent_ledger_hash) = entry.frame_sha256();
-            let i0_sha256: [u8; 32] = Sha256::digest(i0_bytes).into();
-            let d0_sha256: [u8; 32] = Sha256::digest(d0_bytes).into();
-            let au_sha256: [u8; 32] = Sha256::digest(au_bytes).into();
-            if &i0_sha256 != independent_ledger_hash
-                || &d0_sha256 != dependent_ledger_hash
-                || &au_sha256 != entry.au_sha256()
-            {
-                return Err(
-                    Flat7xElementaryStreamStageProposalError::AccessUnitLedgerHashMismatch {
-                        au_index,
-                    },
-                );
-            }
+        for au in stream_bytes.chunks(verifier.au_bytes()) {
+            verifier.accept_access_unit(au)?;
         }
 
         Ok(Self {
             target,
             stream_bytes,
             extent,
+            verified_sha256: verifier.hash.finalize().into(),
             finalize_proposal,
         })
     }
@@ -193,8 +293,7 @@ impl<'bytes, 'finalize> Flat7xElementaryStreamStageProposal<'bytes, 'finalize> {
         if !receipt.file_flush_completed || !receipt.file_sync_completed {
             return Err(Flat7xElementaryStreamStageProposalError::StageReceiptDurabilityMissing);
         }
-        let expected_sha256: [u8; 32] = Sha256::digest(self.stream_bytes).into();
-        if receipt.readback_sha256 != expected_sha256 {
+        if receipt.readback_sha256 != self.verified_sha256 {
             return Err(Flat7xElementaryStreamStageProposalError::StageReceiptReadbackHashMismatch);
         }
 

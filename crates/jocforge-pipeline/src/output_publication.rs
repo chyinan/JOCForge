@@ -1,14 +1,17 @@
 // pattern: Imperative Shell
 //! F15P append composition for already prepared source proposals.
 
+#[cfg(target_arch = "wasm32")]
+use jocforge_application::flat7x_pair_output::Flat7xElementaryStreamStageProposal;
+#[cfg(not(target_arch = "wasm32"))]
+use jocforge_application::flat7x_pair_output::Flat7xStreamVerifier;
 use jocforge_application::flat7x_pair_source::Flat7xPairI0FrameCandidate;
 use jocforge_application::{
     PreparedJobInput,
     flat7x_pair_output::{
         Flat7xAuAppendProposal, Flat7xAuAttemptRetirement, Flat7xAuOutputAfterProposal,
-        Flat7xAuOutputOwner, Flat7xAuSourceReceiptInput, Flat7xElementaryStreamStageProposal,
-        Flat7xOpaqueD0FrameInput, Flat7xPairAppendProposalError, Flat7xSourceGeneration,
-        stage_receipted_i0_with_opaque_d0,
+        Flat7xAuOutputOwner, Flat7xAuSourceReceiptInput, Flat7xOpaqueD0FrameInput,
+        Flat7xPairAppendProposalError, Flat7xSourceGeneration, stage_receipted_i0_with_opaque_d0,
     },
     output_publication::{
         AdmittedProductionPlan, AttemptId, OutputConfiguration, OutputFinalizedProposal,
@@ -475,7 +478,7 @@ impl ProgrammeOutputStaging {
 pub struct Flat7xExperimentalCandidateReceipt {
     attempt_id: String,
     candidate_path: std::path::PathBuf,
-    bytes_written: u32,
+    bytes_written: u64,
     sha256: [u8; 32],
     file_sync_completed: bool,
     parent_sync_completed: bool,
@@ -490,7 +493,7 @@ impl Flat7xExperimentalCandidateReceipt {
         &self.candidate_path
     }
 
-    pub const fn bytes_written(&self) -> u32 {
+    pub const fn bytes_written(&self) -> u64 {
         self.bytes_written
     }
 
@@ -884,7 +887,7 @@ fn capture_flat7x_candidate_inner(
         ));
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let stream_bytes = std::fs::read(staging.staging_path()).map_err(|error| {
+    let mut source = std::fs::File::open(staging.staging_path()).map_err(|error| {
         OutputPublicationError::ExperimentalCandidate(format!(
             "could not read complete F15 staging stream: {error}"
         ))
@@ -897,12 +900,14 @@ fn capture_flat7x_candidate_inner(
             "memory staging has no complete stream".to_owned(),
         )
     })?;
+    #[cfg(target_arch = "wasm32")]
     if u64::try_from(stream_bytes.len()).ok() != Some(expected_length) {
         return Err(OutputPublicationError::ExperimentalCandidate(
             "F15 staging stream length differs from the admitted OutputOwner extent".to_owned(),
         ));
     }
     let candidate_path = staging.candidate_path();
+    #[cfg(target_arch = "wasm32")]
     let proposal = Flat7xElementaryStreamStageProposal::new(target, &stream_bytes, &pair_finalize)
         .map_err(|error| {
             OutputPublicationError::ExperimentalCandidate(format!(
@@ -925,7 +930,12 @@ fn capture_flat7x_candidate_inner(
                 "Flat7x candidate path must be a new `.candidate.ec3` file".to_owned(),
             ));
         }
-        return write_flat7x_candidate_stage_file(candidate_path, proposal);
+        let verifier = Flat7xStreamVerifier::new(target, &pair_finalize).map_err(|error| {
+            OutputPublicationError::ExperimentalCandidate(format!(
+                "Flat7x stream ledger: {error:?}"
+            ))
+        })?;
+        return write_flat7x_candidate_stage_file(candidate_path, &mut source, verifier);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -954,7 +964,7 @@ fn capture_flat7x_candidate_inner(
         Ok(Flat7xExperimentalCandidateReceipt {
             attempt_id: binding.output_configuration().attempt_id().to_owned(),
             candidate_path: std::path::PathBuf::from("memory://output.candidate.ec3"),
-            bytes_written: stage_receipt.bytes_written(),
+            bytes_written: u64::from(stage_receipt.bytes_written()),
             sha256: *stage_receipt.readback_sha256(),
             file_sync_completed: true,
             parent_sync_completed: true,
@@ -962,9 +972,11 @@ fn capture_flat7x_candidate_inner(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_flat7x_candidate_stage_file(
     candidate_path: std::path::PathBuf,
-    proposal: Flat7xElementaryStreamStageProposal<'_, '_>,
+    source: &mut std::fs::File,
+    verifier: Flat7xStreamVerifier<'_>,
 ) -> Result<Flat7xExperimentalCandidateReceipt, OutputPublicationError> {
     let candidate_name_is_valid = candidate_path
         .file_name()
@@ -978,7 +990,8 @@ fn write_flat7x_candidate_stage_file(
     let candidate_parent = candidate_path.parent().ok_or_else(|| {
         OutputPublicationError::ExperimentalCandidate("candidate path has no parent".to_owned())
     })?;
-    let attempt_id = proposal.finalize_proposal().attempt_id().to_owned();
+    let attempt_id = verifier.attempt_id().to_owned();
+    let generation = verifier.owner_generation();
     let mut candidate_file = std::fs::OpenOptions::new()
         .create_new(true)
         .read(true)
@@ -987,25 +1000,24 @@ fn write_flat7x_candidate_stage_file(
         .map_err(|error| {
             OutputPublicationError::ExperimentalCandidate(format!("create candidate file: {error}"))
         })?;
-    let stage_after =
-        match jocforge_io::flat7x_elementary_stream_stage::stage_flat7x_elementary_stream_to_file(
-            &mut candidate_file,
-            proposal,
-        ) {
-            Ok(after) => after,
-            Err(error) => {
-                let _ = candidate_file.sync_all();
-                return Err(OutputPublicationError::ExperimentalCandidate(format!(
-                    "write/readback candidate: {error}"
-                )));
-            }
-        };
-    if stage_after.production_allowed() || stage_after.final_exposure_allowed() {
+    let stage_receipt = match jocforge_io::flat7x_elementary_stream_stage::stage_flat7x_file_to_file(
+        source,
+        &mut candidate_file,
+        verifier,
+    ) {
+        Ok(after) => after,
+        Err(error) => {
+            let _ = candidate_file.sync_all();
+            return Err(OutputPublicationError::ExperimentalCandidate(format!(
+                "write/readback candidate: {error}"
+            )));
+        }
+    };
+    if stage_receipt.attempt_id() != attempt_id || stage_receipt.owner_generation() != generation {
         return Err(OutputPublicationError::ExperimentalCandidate(
-            "Flat7x stream stage unexpectedly enabled production/final exposure".to_owned(),
+            "Flat7x file readback receipt belongs to a different finalized ledger".to_owned(),
         ));
     }
-    let stage_receipt = stage_after.receipt();
     if !stage_receipt.file_sync_completed() {
         return Err(OutputPublicationError::ExperimentalCandidate(
             "candidate file sync receipt is absent".to_owned(),
