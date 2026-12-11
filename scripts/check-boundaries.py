@@ -1410,7 +1410,12 @@ def check_prepared_job_identity_projection(root,d):
 
  bridge=(root/'crates/jocforge-application/src/codec_source_bridge.rs').read_text(encoding='utf-8');bridge_code=rust_code_without_comments(bridge);ck('domain_identity_capability()' in bridge_code and 'Arc::ptr_eq' in bridge_code and 'PreparedJobInputIdentityMismatch' in bridge_code,'F06ND/F12 bridge requires pointer-identical admitted input identity')
 
- ck('domain_identity()' in test and 'normalized_configuration().config_sha256()' in test and 'graph_provenance().parent_resource()' in test and 'identity_projection_keeps_resource_config_and_graph_nested' in domain and 'a_graph_from_another_resource_is_rejected' in domain and 'chunk_kinds_and_resource_bounds_are_preflighted' in domain,'prepared input projection has source and mismatch tests')
+ graph_parent_assertion = re.search(
+     r'assert_eq!\(\s*domain_identity\s*\.graph_provenance\(\)\s*(?:\.unwrap\(\)\s*)?'
+     r'\.parent_resource\(\),\s*domain_identity\.resource\(\)\s*,?\s*\)',
+     rust_code_without_comments(test),
+ )
+ ck('domain_identity()' in test and 'normalized_configuration().config_sha256()' in test and graph_parent_assertion and 'identity_projection_keeps_resource_config_and_graph_nested' in domain and 'a_graph_from_another_resource_is_rejected' in domain and 'chunk_kinds_and_resource_bounds_are_preflighted' in domain,'prepared input projection has source and mismatch tests')
 
  meter=next(item for item in d['programme_roots']if item['root_id']=='meter');v4=json.loads((root/'outputs/IMPLEMENTER_SUPPLEMENTS/METER-ROOT-CANONICAL-STATE-REFERENCE-V4/ROOT-FIELDS.json').read_text(encoding='utf-8'))['canonical_preimage'];input_fields=next(item for item in v4['root_fields']if item['key']=='input_cursor')['fields'];window_fields=next(item for item in v4['root_fields']if item['key']=='leaves.window_k_energy')['fields']
 
@@ -4043,7 +4048,8 @@ def check_source_flags_producer(root,d):
 
  ck('const PREFIX_DIRECT_WEIGHT: f64 = 0.85'in renderer_code and 'const PREFIX_FILTER_WEIGHT: f64 = 0.15'in renderer_code and 'sqrt64_to_f32(PREFIX_DIRECT_WEIGHT)'in renderer_code and 'sqrt64_to_f32(PREFIX_FILTER_WEIGHT)'in renderer_code and 'r32_mul('in renderer_code and 'r32_add('in renderer_code and 'f64::from(theta)).cos() as f32'in renderer_code,'F04A implementation preserves R64/F32 conversion and ordered R32 boundaries')
 
- renderer_test=renderer_source.split('#[cfg(test)]',1)[1] if '#[cfg(test)]' in renderer_source else '';renderer_production=renderer_source.split('#[cfg(test)]',1)[0];ck('INPUT-ONLY-RECIPES.json' in renderer_test and 'NUMERIC-RULES.json' in renderer_test and 'filtered_prefix_sample_matches_discriminating_postcomputed_scalar' in renderer_test and 'previous_and_current_prefix_halves_use_the_current_callback_gain' in renderer_test and '0x3882_fa56' in renderer_test and '0xbded_f4c3' in renderer_test and '0x3882_fa55' in renderer_test and 'stale_previous_differences, 1_453' in renderer_test and 'prefix_numeric_reference.py' not in renderer_production and 'F04A-PREFIX-PRECISION-MATHEMATICAL-REFERENCE' not in renderer_production,'F04A precision witness stays test-only and has previous/current coverage')
+ renderer_production, test_guard, renderer_test=renderer_source.partition('#[cfg(all(test, feature = "test-support"))]\nmod prefix_precision_tests {')
+ ck(test_guard and 'INPUT-ONLY-RECIPES.json' in renderer_test and 'NUMERIC-RULES.json' in renderer_test and 'filtered_prefix_sample_matches_discriminating_postcomputed_scalar' in renderer_test and 'previous_and_current_prefix_halves_use_the_current_callback_gain' in renderer_test and '0x3882_fa56' in renderer_test and '0xbded_f4c3' in renderer_test and '0x3882_fa55' in renderer_test and 'stale_previous_differences, 1_453' in renderer_test and 'prefix_numeric_reference.py' not in renderer_production and 'F04A-PREFIX-PRECISION-MATHEMATICAL-REFERENCE' not in renderer_production,'F04A precision witness stays test-only and has previous/current coverage')
 
  matrix_slice=next((item for item in f04a_slices if item['slice_id']=='active-component-matrix-and-packet-constructor'),None);ck(matrix_slice is not None,'F04A active matrix representation adapter slice exists')
 
@@ -12778,7 +12784,8 @@ def check_f12_flat7x_i0_ac3_bsi_tail_writer(root, d):
         and annex_catalog_entry in annex_catalog
         and "OFFICIAL_DEMO_I0_BSI_TAIL_START_BIT: u32 = 70" in module
         and "OFFICIAL_DEMO_I0_BSI_TAIL_BITS: u32 = 35" in module
-        and "write_flat7x_i0_bsid6_suffix(writer, 1, SurroundExMode::NotEncoded)" in annex_writer
+        and re.search(r'write_flat7x_i0_bsid6_suffix\(\s*writer,\s*Flat7xI0ObservedBsiTailValues::official_demo_sample\(\),?\s*\)', annex_writer)
+        and re.search(r'pub const fn official_demo_sample\(\) -> Self\s*\{\s*Self\s*\{\s*mixing: Flat7xD0MixingMetadataValues::minus_three_db\(1\),\s*surround_ex: SurroundExMode::NotEncoded,?\s*\}', module)
         and annex_writer.index("writer.preflight_capacity(OFFICIAL_DEMO_I0_BSI_TAIL_BITS)?")
         < min(annex_writer_positions)
         and annex_writer_positions == sorted(annex_writer_positions)
@@ -12867,7 +12874,7 @@ def check_f12_flat7x_i0_typed_bsi_frame_assembly(root, d):
         and "binding.role_map_receipt.shared_analysis_identity()" in pair_source
         and "d0_rows: projection.d0_rows()" in pair_source
         and "Flat7xD0AudioSpanReceipt::from_source_bound_producer" in pair_source
-        and "assemble_flat7x_i0_audio_with_header(" in pair_source
+        and re.search(r'assemble_flat7x_i0_audio_with_bsi\(\s*binding\.target,\s*binding\.role_map_receipt\.shared_analysis_identity\(\),\s*i0_audio_blocks,\s*auxdata,\s*crcrsv_seed,\s*binding\.i0_header,\s*Flat7xI0ObservedBsiTailValues::new\(binding\.i0_mixing, binding\.surround_ex\),?\s*\)', pair_source)
         and "pub const fn production_allowed(&self) -> bool {\n        false\n    }" in pair_source,
         "I0 and four-channel D0 source rows stay source-bound; seven JOC carriers remain separate",
     )
@@ -13727,7 +13734,7 @@ def check_f12_flat7x_cli_selector_slice(root,d):
         for record in records:
             check_inventory_file(root,record)
     main_raw=(root/expected_files[0]).read_text(encoding='utf-8');main=rust_code_without_comments(main_raw);request=rust_code_without_comments((root/expected_files[1]).read_text(encoding='utf-8'));source=rust_code_without_comments((root/expected_files[2]).read_text(encoding='utf-8'));bridge=rust_code_without_comments((root/expected_files[4]).read_text(encoding='utf-8'));programme=rust_code_without_comments((root/expected_files[7]).read_text(encoding='utf-8'));stage=rust_code_without_comments((root/expected_files[8]).read_text(encoding='utf-8'));dispatch=rust_code_without_comments((root/expected_files[9]).read_text(encoding='utf-8'));fit=rust_code_without_comments((root/expected_files[10]).read_text(encoding='utf-8'));retry=rust_code_without_comments((root/expected_files[11]).read_text(encoding='utf-8'));payload=rust_code_without_comments((root/expected_files[12]).read_text(encoding='utf-8'));header=rust_code_without_comments((root/expected_files[14]).read_text(encoding='utf-8'))
-    ck( 'joc_layout: Option<String>' in main_raw and 'run_with_output_signalling' in main and 'args.etsi_strict' in main and 'match args.joc_layout.as_deref()' in main and 'selected_with_codec_rate_and_joc_reconstruction_layout(' in request and 'resolve_selected_profile' in request and 'joc_profile' in request,'CLI args resolve to the immutable profile value')
+    ck('joc_layout: Option<JocReconstructionLayout>' in main and 'value_parser = joc_layout_parser()' in main and '"flat7x" | "idx1" => JocReconstructionLayout::Flat7x' in main_raw and re.search(r'args\s*\.joc_layout\s*\.unwrap_or\(JocReconstructionLayout::ExistingSelectedFivePointOne\)', main) and 'run_with_output_signalling' in main and 'args.etsi_strict' in main and 'selected_with_codec_rate_and_joc_reconstruction_layout(' in request and 'resolve_selected_profile' in request and 'joc_profile' in request,'CLI args resolve to the immutable profile value')
     ck('joc_profile: ResolvedEncodingProfile' in source and 'joc_profile,' in source and 'stage_selected_joc_source_with_transaction_for_profile' in bridge and 'stage_joc_source_with_transaction_for_profile' in programme,'resolved profile crosses the callback bridge into JOC source staging')
     ck('stage_joc_payload_for_profile' in stage and 'write_payload_with_resolved_profile' in dispatch and 'write_fit_representation_with_resolved_profile' in fit and 'write_selected_id14_coefficient_payload_for_profile' in retry and 'write_id14_header_for_profile' in payload and 'joc_dmx_config_idx' in header,'resolved profile reaches the existing JOC header field writer')
 
@@ -15980,9 +15987,30 @@ def check_main_isolated_source_map_scope(root,d):
  ck(allowed.issubset(set(direct.get('spec_files',[])))and 'SOURCE-RECEIPTS.json'not in direct.get('spec_files',[]),'F12 maps only the allowed source-map package surfaces')
 
 
+FIXED_CHANNEL_TARGET_MODULE = 'crates/jocforge-domain/src/joc/oamd/reader_target/fixed_channel_targets.rs'
+
+def check_fixed_channel_reader(root):
+    paths = (
+        'crates/jocforge-domain/src/joc/oamd/reader_target.rs',
+        FIXED_CHANNEL_TARGET_MODULE,
+        'crates/jocforge-domain/src/spatial/spatial_audio_state/fixed_channel_renderer.rs',
+    )
+    ck(all((root/path).is_file() for path in paths), 'fixed channel reader and its renderer must exist')
+    reader, adapter, renderer = (
+        re.sub(r'\s+', '', rust_code_without_comments((root/path).read_text(encoding='utf-8').split('#[cfg(test)]',1)[0]))
+        for path in paths
+    )
+    ck('modfixed_channel_targets;' in reader and
+       'pub(crate)usefixed_channel_targets::stage_fixed_channel_targets;' in reader and
+       'stage_reader_target_with_sources(state,&input,ReaderTargetPass::Main,ReaderSources::FixedChannels(scene),' in adapter and
+       'stage_fixed_channel_targets(&self.reader,&self.scene,&lineage,self.source_sha256,previous,&current.samples,' in renderer and
+       'reader.into_parent_parts()' in renderer,
+       'fixed channel renderer consumes the typed main reader proposal for the current scene and PCM windows')
+
 def run(root=ROOT):
 
  check_unsafe_boundary(root)
+ check_fixed_channel_reader(root)
 
  arch=root/'docs/architecture';req={'APPROVAL.md','ARCHITECTURE.md','ARCHITECTURE-DECISIONS.md','DATAFLOW.md','DEPENDENCY-RULES.md','ERROR-MODEL.md','MODULE-MAP.md','OLD-WIRE-REUSE-MATRIX.md','PROFILE-DIMENSIONS.md','PUBLIC-API.md','STATE-OWNERSHIP.md','TEST-STRATEGY.md'};ck(req<={p.name for p in arch.glob('*.md')},'architecture documents')
 
@@ -16331,11 +16359,18 @@ def run(root=ROOT):
 
     user_identity=bridge['parameters']['user_authorized_resource'];ck(user_identity=={'sha256':'7826dcbef37ef69642a6164c97a37bcfb3f917cea74aa0f0a30d76d0a825f1d1','bytes':743696526,'source_samples':6522906,'pcm_bytes_stored':False,'path_stored':False}and bridge['test_modules'][-1]=='crates/jocforge-cli/tests/authorized_adm_callback.rs'and bridge['test_inventory'][-1]['path']=='crates/jocforge-cli/tests/authorized_adm_callback.rs','F06OF user resource identity is hash/count only and the one-callback probe is inventoried')
 
-    app_manifest=(root/'crates/jocforge-application/Cargo.toml').read_text(encoding='utf-8');cli_manifest=(root/'crates/jocforge-pipeline/Cargo.toml').read_text(encoding='utf-8');ck('jocforge-io' not in app_manifest and 'jocforge-io = { path = "../jocforge-io" }' in cli_manifest and 'pub struct MeterSourceCallbackFrame<' in frame_source and 'pub struct MeterSourceIdentity' in frame_source,'F06OF preserves application-to-IO prohibition and uses the domain-owned frame adapter')
+    app_manifest=(root/'crates/jocforge-application/Cargo.toml').read_text(encoding='utf-8')
+    pipeline_dependencies=tomllib.loads((root/'crates/jocforge-pipeline/Cargo.toml').read_text(encoding='utf-8'))['dependencies']
+    def matches_pipeline_dependency(name, expected):
+     dependency=pipeline_dependencies.get(name)
+     return isinstance(dependency,dict) and {k:v for k,v in dependency.items() if k!='version'}==expected
+    io_edge=matches_pipeline_dependency('jocforge-io', {'path':'../jocforge-io'})
+    application_edge=matches_pipeline_dependency('jocforge-application', {'path':'../jocforge-application','default-features':False})
+    ck('jocforge-io' not in app_manifest and io_edge and 'pub struct MeterSourceCallbackFrame<' in frame_source and 'pub struct MeterSourceIdentity' in frame_source,'F06OF preserves application-to-IO prohibition and uses the domain-owned frame adapter')
 
     ck('pub fn current_lfe_words(&self)' in lfe_source and 'pub const fn upstream_generation(&self)' in lfe_source and 'pub const fn source_samples(&self)' in prepass_source and 'pub const fn normal_callback_count(&self)' in prepass_source and 'selected_pcm_callback_joins_direct_lfe_and_oar_clock_through_three_drains' in bridge_test and 'source_and_prepass_extents_must_match_before_prepass_staging' in bridge_test and 'source_frame_extent_must_match_the_prepared_adm_job' in bridge_test and 'meter_oar_bridge_accepts_atmos_mezz_adm_bwf_input_and_keeps_its_xml_identity' in bridge_test,'F06OF bridge input accessors and schedule/error tests preserve the authored AtmosMezz branch')
 
-    app_manifest=(root/'crates/jocforge-application/Cargo.toml').read_text(encoding='utf-8');cli_manifest=(root/'crates/jocforge-pipeline/Cargo.toml').read_text(encoding='utf-8');ck(all((root/path).is_file()for path in bridge_files+bridge_tests)and 'jocforge-io' not in app_manifest and 'jocforge-io = { path = "../jocforge-io" }' in cli_manifest and 'jocforge-application = { path = "../jocforge-application", default-features = false }' in cli_manifest,'F06OF pipeline composition dependency edge and mapped paths')
+    ck(all((root/path).is_file()for path in bridge_files+bridge_tests)and 'jocforge-io' not in app_manifest and io_edge and application_edge,'F06OF pipeline composition dependency edge and mapped paths')
 
     read_chunk=next(item for item in direct if item['slice_id']=='selected-pcm24-read-chunk-decoder');read_chunk_files=['crates/jocforge-io/src/pcm/riff_pcm24.rs'];read_chunk_tests=['crates/jocforge-io/tests/riff_pcm24.rs'];read_vectors=root/'outputs/IMPLEMENTER_SUPPLEMENTS/F06OF-SELECTED-PCM-INPUT-READER-STATIC-CONTRACT-V1/INPUT-ONLY-VECTORS.json'
 
@@ -16952,6 +16987,7 @@ def run(root=ROOT):
     approved_joc_source_files.update(path for direct in next(e for e in es if e['functional_id']=='F13D2').get('direct_slices',[]) for path in direct.get('implementation_files',[]))
 
     approved_joc_source_files.add('crates/jocforge-domain/src/joc/emdf/configuration_writer.rs')
+    approved_joc_source_files.add(FIXED_CHANNEL_TARGET_MODULE)
     approved_joc_source_files.update({'crates/jocforge-domain/src/codec/substream_composition.rs','crates/jocforge-domain/src/codec/substream_topology.rs'})
 
     approved_joc_source_files.add('crates/jocforge-domain/src/joc/coefficient_payload.rs')
