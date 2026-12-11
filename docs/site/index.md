@@ -2,7 +2,7 @@
 
 # JOCForge
 
-Encode 48 kHz ADM BWF masters into E-AC-3 JOC soundtracks. The independent Rust encoder reads beds, moving objects and their positions to produce audio carriers, reconstruction coefficients and spatial metadata.
+Encode 48 kHz ADM BWF masters or fixed-speaker multichannel PCM into E-AC-3 JOC soundtracks. ADM BWF supplies bed channels and moving object metadata. With `encode-pcm` built from the current source, WAVE and interleaved raw PCM use fixed speaker positions in supported input layouts up to 9.1.6. The input layout and output JOC profile are selected independently.
 
 [Quick start](quick-start.md){ .md-button .md-button--primary }
 [Install from crates.io](crates-io.md){ .md-button }

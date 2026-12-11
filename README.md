@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>The open, independent E-AC-3 JOC encoder.</strong><br>
-  ADM BWF in. Object-based 5.1 and 7.1 immersive audio out. Pure Rust.
+  ADM BWF or multichannel PCM in. 5.1 and 7.1 E-AC-3 JOC out. Pure Rust.
 </p>
 
 <p align="center">
@@ -16,7 +16,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
 </p>
 
-JOCForge is a clean-room Rust implementation of the end-to-end ADM BWF → E-AC-3 JOC chain — the object-audio codec used for Dolby Atmos delivery. It parses bed and object audio, renders moving object positions, encodes the AC-3/E-AC-3 core and dependent substreams, writes JOC/OAMD metadata and EMDF signalling, and assembles finished access units. The encode path does not depend on FFmpeg, a proprietary SDK, or any closed-source encoder.
+JOCForge is a clean-room Rust encoder for E-AC-3 JOC, the object-audio format used for Dolby Atmos delivery. It accepts two kinds of 48 kHz input:
+
+- **ADM BWF** (`encode`): reads the bed channels, object audio, and moving object positions from an ADM master.
+- **Fixed-speaker multichannel PCM** (`encode-pcm`, build from the current source): reads WAVE or interleaved raw PCM in supported speaker layouts up to 9.1.6. It uses the declared speaker positions and does not recover original moving objects from a rendered mix.
+
+The encoder writes the AC-3/E-AC-3 audio carriers, JOC/OAMD metadata and EMDF signalling, and assembles the finished access units. Encoding does not require FFmpeg, a proprietary SDK, or a closed-source encoder.
 
 Most workflows treat the JOC layer as a black box. JOCForge implements it directly: the same binary can produce a 5.1 EC-3 stream, a Flat 7.1 stream, or a CMAF track, with direct control over the object metadata and bitstream signalling.
 
@@ -25,7 +30,7 @@ Most workflows treat the JOC layer as a black box. JOCForge implements it direct
 ## Why JOCForge
 
 - **Independent from the ground up.** A clean-room implementation built from the specification — not a wrapper, a patched codec, or a call into a proprietary binary.
-- **The whole encode chain, one tool.** ADM parsing, object rendering, AC-3/E-AC-3 coding, JOC/OAMD, EMDF and frame assembly all live in the same Rust workspace.
+- **The whole encode chain, one tool.** ADM parsing and object rendering, fixed-speaker PCM routing, AC-3/E-AC-3 coding, JOC/OAMD, EMDF and frame assembly all live in the same Rust workspace.
 - **Object audio with real motion.** 15 coded objects by default, 32 ms position updates, jump and interpolation metadata, plus experimental 8/12-object modes.
 - **Bitstream control most tools hide.** Dependent substreams, four LFE ownership modes, four block partitions, three carriage modes (audio-block skip field, frame-tail auxdata, legacy AC-3 core), and strict ETSI or deployed-compatible signalling.
 - **Delivery-ready output.** Raw EC-3, fragmented MP4/CMAF, and MKA/M4A through FFmpeg stream copy.
@@ -38,6 +43,8 @@ Most workflows treat the JOC layer as a black box. JOCForge implements it direct
 flowchart LR
     A[ADM BWF] --> B[Object render]
     B --> C[AC-3 / E-AC-3 coding]
+    P[Multichannel PCM] --> R[Fixed-speaker routing]
+    R --> C
     C --> D[JOC / OAMD + EMDF]
     D --> E[EC-3 access units]
     E --> F[Raw EC-3]
@@ -79,7 +86,9 @@ cd JOCForge
 cargo install --path crates/jocforge-cli --locked
 ```
 
-The defaults are 5.1, 1024 kbps and 15 coded objects. JOCForge requires absolute paths; `$PWD` works in PowerShell and POSIX shells:
+### Encode an ADM BWF master
+
+The defaults are 5.1, 1024 kbps and 15 coded objects. `encode` takes absolute paths; `$PWD` works in PowerShell and POSIX shells:
 
 ```sh
 jocforge encode "$PWD/input.adm.wav" "$PWD/output.ec3"
@@ -100,13 +109,15 @@ jocforge encode "$PWD/input.adm.wav" "$PWD/output.mp4" --joc-layout idx4 --conta
 
 Run `jocforge encode --help` for bitrate, substream, carriage and container controls.
 
-For fixed-speaker WAVE or interleaved raw PCM, build the CLI from this checkout and use `encode-pcm`. The input speaker layout and JOC reconstruction profile are selected independently.
+### Encode a multichannel PCM mix
+
+Build the CLI from this checkout to use `encode-pcm`. This example takes a 48 kHz 7.1.4 WAVE mix and writes EC-3 with the 5.1 reconstruction profile. The input speaker layout and output JOC profile are selected independently:
 
 ```sh
 jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx3 --data-rate 1024
 ```
 
-The quick start includes a self-generated 7.1.4 tone and the slot order for all nine input layouts. [English](docs/site/quick-start.md#fixed-speaker-pcm) · [简体中文](docs/site/quick-start.zh.md#固定声道-pcm)
+For raw PCM, also specify `--input-format`, `--sample-rate 48000`, and `--channel-layout`; use `--channel-order` if the physical slots differ from the named layout's default order. The quick start has raw PCM examples and the slot order for all nine supported input layouts. [English](docs/site/quick-start.md#fixed-speaker-pcm) · [简体中文](docs/site/quick-start.zh.md#固定声道-pcm)
 
 The streaming APIs report access-unit timestamps and presentation trims for player integration. [C header](crates/jocforge-capi/include/jocforge_pcm.h) · [Rust example](crates/jocforge-cli/examples/encode_speaker_tone.rs) · [C example](crates/jocforge-capi/examples/encode_speaker_tone.c) · [Render validation](docs/implementation/fixed-speaker-pcm-render-validation.md) · [Streaming performance](docs/implementation/pcm-stream-performance.md)
 
