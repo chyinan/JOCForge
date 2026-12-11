@@ -11,6 +11,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 const SUPPRESSED_SOURCES: u64 = 2;
 const SOURCE_FRAME_SAMPLES: u64 = 1_536;
@@ -409,6 +410,37 @@ impl LedgerEntry {
     }
 }
 
+/// Completed pages are shared by the committed state and its single-AU proposals.
+/// A rejected or competing proposal owns its tail and cannot modify an earlier snapshot.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct OutputLedger {
+    pages: Arc<Vec<Arc<[LedgerEntry]>>>,
+    tail: Vec<LedgerEntry>,
+}
+
+impl OutputLedger {
+    const PAGE_ENTRIES: usize = 128;
+
+    fn len(&self) -> usize {
+        self.pages.len() * Self::PAGE_ENTRIES + self.tail.len()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &LedgerEntry> {
+        self.pages
+            .iter()
+            .flat_map(|page| page.iter())
+            .chain(&self.tail)
+    }
+
+    fn push(&mut self, entry: LedgerEntry) {
+        self.tail.push(entry);
+        if self.tail.len() == Self::PAGE_ENTRIES {
+            let page = std::mem::take(&mut self.tail);
+            Arc::make_mut(&mut self.pages).push(Arc::from(page));
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct OutputState {
     profile_id: String,
@@ -419,7 +451,7 @@ struct OutputState {
     next_source_index: CodecSourceIndex,
     published_au_count: u64,
     durable_length: u64,
-    ledger: Vec<LedgerEntry>,
+    ledger: OutputLedger,
     finalized: bool,
     product_name: String,
     final_product_sha256: Option<[u8; 32]>,
@@ -436,7 +468,7 @@ impl OutputState {
             next_source_index: CodecSourceIndex::new(0),
             published_au_count: 0,
             durable_length: 0,
-            ledger: Vec::new(),
+            ledger: OutputLedger::default(),
             finalized: false,
             product_name: configuration.product_name.clone(),
             final_product_sha256: None,
@@ -475,7 +507,7 @@ impl OutputState {
                 .map_err(|_| OutputOwnerError::StateEncoding)?
                 .to_le_bytes(),
         );
-        for entry in &self.ledger {
+        for entry in self.ledger.iter() {
             bytes.extend_from_slice(&entry.au_index.value().to_le_bytes());
             bytes.extend_from_slice(&entry.offset.to_le_bytes());
             bytes.extend_from_slice(&entry.length.to_le_bytes());
@@ -1549,14 +1581,14 @@ fn append_text(bytes: &mut Vec<u8>, value: &str) -> Result<(), OutputOwnerError>
     Ok(())
 }
 
-fn ledger_preimage(ledger: &[LedgerEntry]) -> Result<Vec<u8>, OutputOwnerError> {
+fn ledger_preimage(ledger: &OutputLedger) -> Result<Vec<u8>, OutputOwnerError> {
     let mut bytes = b"OutputDurableLedgerV1\0".to_vec();
     bytes.extend_from_slice(
         &u32::try_from(ledger.len())
             .map_err(|_| OutputOwnerError::StateEncoding)?
             .to_le_bytes(),
     );
-    for entry in ledger {
+    for entry in ledger.iter() {
         bytes.extend_from_slice(&entry.au_index.value().to_le_bytes());
         bytes.extend_from_slice(&entry.offset.to_le_bytes());
         bytes.extend_from_slice(&entry.length.to_le_bytes());
@@ -1564,4 +1596,49 @@ fn ledger_preimage(ledger: &[LedgerEntry]) -> Result<Vec<u8>, OutputOwnerError> 
         bytes.extend_from_slice(&entry.crc_residual.to_le_bytes());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod ledger_tests {
+    use super::*;
+
+    fn entry(index: u64, hash: u8) -> LedgerEntry {
+        LedgerEntry {
+            au_index: PublishedAuIndex::new(index),
+            offset: index * 2560,
+            length: 2560,
+            frame_sha256: [hash; 32],
+            crc_residual: 0,
+        }
+    }
+
+    #[test]
+    fn concurrent_proposals_keep_chronological_and_independent_ledger_snapshots() {
+        let mut before = OutputLedger::default();
+        for index in 0..255 {
+            before.push(entry(index, 0));
+        }
+        let original = ledger_preimage(&before).unwrap();
+        let mut first = before.clone();
+        let mut second = before.clone();
+        first.push(entry(255, 1));
+        second.push(entry(255, 2));
+        assert_eq!(before.len(), 255);
+        assert_eq!(ledger_preimage(&before).unwrap(), original);
+        for (ledger, hash) in [(&first, 1), (&second, 2)] {
+            assert_eq!(ledger.len(), 256);
+            assert!(Arc::ptr_eq(&before.pages[0], &ledger.pages[0]));
+            assert!(
+                ledger
+                    .iter()
+                    .enumerate()
+                    .all(|(i, e)| e.au_index.value() == i as u64)
+            );
+            assert_eq!(ledger.iter().last(), Some(&entry(255, hash)));
+        }
+        assert_ne!(
+            ledger_preimage(&first).unwrap(),
+            ledger_preimage(&second).unwrap()
+        );
+    }
 }

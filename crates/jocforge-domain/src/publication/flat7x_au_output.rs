@@ -292,7 +292,7 @@ impl Flat7xAuOutputOwner {
     ///
     /// A rejected stage returns a retirement receipt; this attempt cannot be retried.
     pub fn stage_next_access_unit(
-        self,
+        mut self,
         sequence: Flat7xAuByteSequenceCandidate,
         receipt_input: Flat7xAuSourceReceiptInput<'_>,
     ) -> Result<Flat7xAuAppendProposal<'_>, Flat7xAuAttemptRetirement> {
@@ -306,7 +306,7 @@ impl Flat7xAuOutputOwner {
     }
 
     fn stage_next_access_unit_inner<'a>(
-        &self,
+        &mut self,
         sequence: Flat7xAuByteSequenceCandidate,
         receipt_input: Flat7xAuSourceReceiptInput<'a>,
     ) -> Result<Flat7xAuAppendProposal<'a>, Flat7xAuOutputOwnerError> {
@@ -426,7 +426,8 @@ impl Flat7xAuOutputOwner {
             generation: next_generation,
             next_access_unit: PublishedAuIndex::new(next_au),
             durable_length: next_length,
-            ledger: self.ledger.clone(),
+            // All checks precede this move. A rejected append retires its consumed attempt.
+            ledger: std::mem::take(&mut self.ledger),
         };
         after_owner.ledger.push(ledger_entry.clone());
 
