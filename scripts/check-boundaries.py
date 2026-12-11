@@ -13402,9 +13402,8 @@ def check_f12_flat7x_source_bound_i0_d0_au_candidate(root, d):
         if flat7x_candidate_branch_start >= 0 and flat7x_candidate_branch_end > flat7x_candidate_branch_start
         else ""
     )
-    abandon_start = cli_output.find("pub fn abandon_attempt(")
-    abandon_end = cli_output.find("pub(crate) fn append_flat7x_au", abandon_start)
-    abandon_body = cli_output[abandon_start:abandon_end] if abandon_start >= 0 and abandon_end > abandon_start else ""
+    abandon_method = re.search(r"(?ms)^    pub fn abandon_attempt\(.*?^    }", cli_output)
+    abandon_body = abandon_method.group() if abandon_method else ""
     codec_source_bridge_raw = (root / "crates/jocforge-application/src/codec_source_bridge.rs").read_text(encoding="utf-8")
     codec_source_bridge = rust_code_without_comments(codec_source_bridge_raw)
     cli_pair_output_connected = (
@@ -16910,7 +16909,7 @@ def run(root=ROOT):
 
  ck(all(name in notices and checksum in notices for name,checksum in [('num-bigint','a5e44f723f1133c9deac646763579fdb3ac745e418f2a7af9cd0c431da1f20b9'),('num-integer','7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b'),('num-traits','071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841'),('autocfg','f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53'),('roxmltree','f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb')]),'third-party and transitive dependency notices')
 
- deps={'domain':{'num-bigint','sha2','serde_json','roxmltree','serde','rayon','multiversion'},'application':{'jocforge-domain','sha2','serde_json'},'io':{'jocforge-domain','sha2','serde_json'},'pipeline':{'jocforge-application','jocforge-io','fs2','tempfile','serde','serde_json','sha2'},'cli':{'jocforge-application','jocforge-pipeline','clap','clap_complete'},'validation':{'jocforge-domain','jocforge-application','jocforge-io'},'wasm':{'jocforge-domain','jocforge-application','jocforge-io','jocforge-pipeline'},'capi':{'jocforge-pipeline'}}
+ deps={'domain':{'num-bigint','sha2','serde_json','roxmltree','serde','rayon','multiversion'},'application':{'jocforge-domain','sha2','serde_json'},'io':{'jocforge-domain','sha2','serde_json'},'pipeline':{'jocforge-application','jocforge-io','fs2','tempfile','serde','serde_json','sha2','getrandom'},'cli':{'jocforge-application','jocforge-pipeline','clap','clap_complete'},'validation':{'jocforge-domain','jocforge-application','jocforge-io'},'wasm':{'jocforge-domain','jocforge-application','jocforge-io','jocforge-pipeline'},'capi':{'jocforge-pipeline'}}
  workspace=tomllib.loads((root/'Cargo.toml').read_text(encoding='utf-8'))['workspace']
  ck(set(workspace['members'])=={'crates/jocforge-'+name for name in deps},'dependency checks must cover every workspace member')
 
