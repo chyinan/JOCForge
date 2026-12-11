@@ -60,11 +60,7 @@ pub(super) fn read_header(source: &mut (impl Read + Seek)) -> io::Result<WaveHea
             if &ds64[..4] != b"ds64" || size < 28 + 12 * u64::from(entries) {
                 return Err(invalid("expected a complete leading RF64/BW64 ds64 chunk"));
             }
-            let riff_size = if short_riff_size == u32::MAX {
-                le_u64(&ds64[8..])
-            } else {
-                u64::from(short_riff_size)
-            };
+            let riff_size = resolved_size(short_riff_size, le_u64(&ds64[8..]))?;
             let sizes = LargeChunkSizes {
                 data: le_u64(&ds64[16..]),
                 samples: le_u64(&ds64[24..]),
@@ -90,7 +86,7 @@ pub(super) fn read_header(source: &mut (impl Read + Seek)) -> io::Result<WaveHea
         let id = [chunk[0], chunk[1], chunk[2], chunk[3]];
         let declared_size = le_u32(&chunk[4..]);
         let size = match (&mut large_sizes, declared_size) {
-            (Some(sizes), u32::MAX) if id == *b"data" => sizes.data,
+            (Some(sizes), length) if id == *b"data" => resolved_size(length, sizes.data)?,
             (Some(sizes), u32::MAX) => sizes.next_size(source, id)?,
             (None, u32::MAX) => return Err(invalid("RIFF chunk uses an unresolved size")),
             _ => u64::from(declared_size),
@@ -128,6 +124,17 @@ pub(super) fn read_header(source: &mut (impl Read + Seek)) -> io::Result<WaveHea
     }
     source.seek(SeekFrom::Start(offset))?;
     Ok(format)
+}
+
+fn resolved_size(short: u32, extended: u64) -> io::Result<u64> {
+    if short == u32::MAX {
+        return Ok(extended);
+    }
+    let size = u64::from(short);
+    if extended != 0 && extended != size {
+        return Err(invalid("WAVE 32-bit length conflicts with the ds64 extent"));
+    }
+    Ok(size)
 }
 
 fn read_format(source: &mut impl Read, size: u64) -> io::Result<WaveHeader> {
