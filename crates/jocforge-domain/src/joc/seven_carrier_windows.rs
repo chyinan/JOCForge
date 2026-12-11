@@ -112,7 +112,11 @@ impl SevenCarrierQmfState {
                     * (9 * QMF_ANALYSIS_SAMPLES_PER_SLOT * 4
                         + QMF_ANALYSIS_SLOTS_PER_SOURCE * QMF_ANALYSIS_SPECTRUM_WORDS * 4),
         );
-        bytes.extend_from_slice(b"SEVQMF01");
+        bytes.extend_from_slice(if role_bindings[0].row().is_rendered() {
+            b"SEVPCM01"
+        } else {
+            b"SEVQMF01"
+        });
         bytes.push(7);
         for binding in role_bindings {
             bytes.push(carrier_role_code(binding.role()));

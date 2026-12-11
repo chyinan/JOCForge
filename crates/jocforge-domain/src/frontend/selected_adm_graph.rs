@@ -47,6 +47,10 @@ impl ChnaTrackIndex {
 pub struct PhysicalHostIndex(u8);
 
 impl PhysicalHostIndex {
+    pub(crate) const fn from_slot(slot: u8) -> Self {
+        Self(slot)
+    }
+
     pub const fn value(self) -> u8 {
         self.0
     }

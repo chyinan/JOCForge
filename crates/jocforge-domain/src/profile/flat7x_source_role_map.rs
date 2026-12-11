@@ -8,6 +8,7 @@
 //! Bed roles identify the carrier order. The CLI renders objects and height beds into that
 //! layout before staging the I0 compatibility mix, D0 audio and seven reconstruction inputs.
 
+use crate::frontend::channel_scene::{ChannelLayout, ChannelRoute, ChannelScene, SpeakerRole};
 use crate::frontend::normal_control_snapshot::NormalControlRow;
 use std::collections::BTreeMap;
 
@@ -47,15 +48,28 @@ const REQUIRED_BED_ROLES: [&str; 8] = [
     "rear_right",
 ];
 
-/// Zero-based physical PCM row from the selected ADM/CHNA graph.
+/// Row in the admitted physical source or in the fixed-channel mixer's eight-bus output.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct AdmPcmRow(PhysicalHostIndex);
+pub enum CarrierPcmRow {
+    Source(PhysicalHostIndex),
+    Rendered(PhysicalHostIndex),
+}
 
-impl AdmPcmRow {
+impl CarrierPcmRow {
+    /// Row slot in its own source or rendered bus set.
     pub const fn physical_host(self) -> PhysicalHostIndex {
-        self.0
+        match self {
+            Self::Source(row) | Self::Rendered(row) => row,
+        }
+    }
+
+    pub const fn is_rendered(self) -> bool {
+        matches!(self, Self::Rendered(_))
     }
 }
+
+/// Compatibility name for the physical row returned by the ADM role-map entry.
+pub type AdmPcmRow = CarrierPcmRow;
 
 /// I0's AC-3 core carrier order, independent of ADM row and D0 chanmap location types.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -294,6 +308,7 @@ pub enum Flat7xSourceRoleMapError {
     PhysicalHostOutOfRange { row: u8, physical_rows: u16 },
     PhysicalPcmRowCountMismatch { expected: u16, actual: usize },
     PhysicalPcmSampleCountMismatch { row: usize, actual: usize },
+    PcmSampleOutOfRange { row: usize },
     DuplicateBedRole(&'static str),
     ControlRowMismatch,
     MissingBedRole(&'static str),
@@ -304,6 +319,7 @@ pub enum Flat7xSourceRoleMapError {
 /// Immutable source-row projection with an explicit, replaceable provisional assumption.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Flat7xProvisionalSourceRoleMap {
+    fixed_input_order: Option<(ChannelLayout, Vec<SpeakerRole>)>,
     physical_row_count: u16,
     i0_rows: [Flat7xI0RowBinding; 6],
     d0_rows: [Flat7xD0RowBinding; 3],
@@ -337,7 +353,11 @@ impl Flat7xProvisionalSourceRoleMap {
     }
 
     pub const fn assumption_id(&self) -> &'static str {
-        "flat7x-bed-role-carrier-order-v1"
+        if self.fixed_input_order.is_some() {
+            "fixed-speaker-pcm-rendered-carriers-v1"
+        } else {
+            "flat7x-bed-role-carrier-order-v1"
+        }
     }
 }
 
@@ -447,6 +467,72 @@ impl Flat7xSceneMix {
                 }
             }
         }
+        Ok(Self::from_carriers(map, mix, beds.i0().rows()[5].to_vec()))
+    }
+
+    /// Renders the scene into the same I0/D0 and seven QMF buses as the ADM path.
+    pub fn render_fixed_channels(
+        layout: JocReconstructionLayout,
+        scene: &ChannelScene,
+        pcm: &[Vec<u32>],
+    ) -> Result<Self, Flat7xSourceRoleMapError> {
+        let target = Flat7xI0D0TargetPlan::for_layout(super::CodecRateProfile::Kbps1024, layout)
+            .ok_or(Flat7xSourceRoleMapError::UnsupportedTarget)?;
+        let map = build_fixed_channel_source_role_map(scene, target)?;
+        if pcm.len() != scene.channels().len() {
+            return Err(Flat7xSourceRoleMapError::PhysicalPcmRowCountMismatch {
+                expected: map.physical_row_count,
+                actual: pcm.len(),
+            });
+        }
+        let mut mix = std::array::from_fn(|_| vec![0.0; PCM_SAMPLES_PER_SOURCE]);
+        let mut lfe = None;
+        // Sum in speaker order so a lane permutation preserves floating-point addition order.
+        for speaker in SpeakerRole::ALL {
+            let Some(host) = scene.order().iter().position(|&role| role == speaker) else {
+                continue;
+            };
+            let row = &pcm[host];
+            if row.len() != PCM_SAMPLES_PER_SOURCE {
+                return Err(Flat7xSourceRoleMapError::PhysicalPcmSampleCountMismatch {
+                    row: host,
+                    actual: row.len(),
+                });
+            }
+            if row
+                .iter()
+                .any(|&bits| !(-1.0..=1.0).contains(&f32::from_bits(bits)))
+            {
+                return Err(Flat7xSourceRoleMapError::PcmSampleOutOfRange { row: host });
+            }
+            let xyz = match scene.channels()[host].route() {
+                ChannelRoute::DirectLfe => {
+                    lfe = Some(row.clone());
+                    continue;
+                }
+                ChannelRoute::Bed { xyz, .. } | ChannelRoute::StaticObject { xyz, .. } => xyz,
+            };
+            let gains = pan_at_position(xyz, layout.uses_height_pair())?;
+            for (bus, gain) in mix.iter_mut().zip(gains) {
+                if gain != 0.0 {
+                    for (sum, &word) in bus.iter_mut().zip(row) {
+                        *sum += f32::from_bits(word) * gain;
+                    }
+                }
+            }
+        }
+        Ok(Self::from_carriers(
+            map,
+            mix,
+            lfe.ok_or(Flat7xSourceRoleMapError::MissingBedRole("lfe"))?,
+        ))
+    }
+
+    fn from_carriers(
+        map: Flat7xProvisionalSourceRoleMap,
+        mix: [Vec<f32>; 7],
+        lfe: Vec<u32>,
+    ) -> Self {
         let pcm_word = |x: f32| x.clamp(-1.0, 1.0).to_bits();
         let core_surrounds = std::array::from_fn(|side| {
             mix[3 + side]
@@ -455,14 +541,14 @@ impl Flat7xSceneMix {
                 .map(|(&side, &rear)| pcm_word(side + std::f32::consts::FRAC_1_SQRT_2 * rear))
                 .collect()
         });
-        Ok(Self {
+        Self {
             aligned_core: None,
             fit_carriers: None,
-            lfe: beds.i0().rows()[5].to_vec(),
+            lfe,
             carriers: mix.map(|lane| lane.into_iter().map(pcm_word).collect()),
             core_surrounds,
             map,
-        })
+        }
     }
 
     #[must_use]
@@ -572,8 +658,13 @@ fn object_pan_for_layout(
         return Ok([0.; 7]);
     }
     let words = control.words();
-    let x = f32::from_bits(words[5]);
-    let y = f32::from_bits(words[6]);
+    pan_at_position([words[5], words[6], words[7]].map(f32::from_bits), heights)
+}
+
+fn pan_at_position(
+    [x, y, z]: [f32; 3],
+    heights: bool,
+) -> Result<[f32; 7], Flat7xSourceRoleMapError> {
     if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
         return Err(Flat7xSourceRoleMapError::ControlRowMismatch);
     }
@@ -583,7 +674,6 @@ fn object_pan_for_layout(
     let left = (1.0 - 2.0 * x).max(0.0);
     let right = (2.0 * x - 1.0).max(0.0);
     if heights {
-        let z = f32::from_bits(words[7]);
         if !z.is_finite() {
             return Err(Flat7xSourceRoleMapError::ControlRowMismatch);
         }
@@ -618,6 +708,9 @@ pub fn project_flat7x_source_pcm_rows<'a>(
     role_map: &Flat7xProvisionalSourceRoleMap,
     physical_pcm_rows: &'a [Vec<u32>],
 ) -> Result<Flat7xProvisionalSourcePcmView<'a>, Flat7xSourceRoleMapError> {
+    if role_map.fixed_input_order.is_some() {
+        return Err(Flat7xSourceRoleMapError::ControlRowMismatch);
+    }
     if physical_pcm_rows.len() != usize::from(role_map.physical_row_count()) {
         return Err(Flat7xSourceRoleMapError::PhysicalPcmRowCountMismatch {
             expected: role_map.physical_row_count(),
@@ -741,7 +834,7 @@ pub fn build_flat7x_provisional_source_role_map(
         if !required.contains(&role) {
             continue;
         }
-        let row = AdmPcmRow(track.physical_host());
+        let row = CarrierPcmRow::Source(track.physical_host());
         if u16::from(row.physical_host().value()) >= physical_row_count {
             return Err(Flat7xSourceRoleMapError::PhysicalHostOutOfRange {
                 row: row.physical_host().value(),
@@ -759,6 +852,71 @@ pub fn build_flat7x_provisional_source_role_map(
         }
     }
 
+    assemble_source_role_map(
+        physical_row_count,
+        None,
+        channel_map,
+        heights,
+        &rows_by_role,
+        required,
+        role_rows,
+    )
+}
+
+/// Binds rendered buses to codec and QMF roles while retaining the actual source layout and order.
+pub fn build_fixed_channel_source_role_map(
+    scene: &ChannelScene,
+    target: Flat7xI0D0TargetPlan,
+) -> Result<Flat7xProvisionalSourceRoleMap, Flat7xSourceRoleMapError> {
+    if !target.is_supported() {
+        return Err(Flat7xSourceRoleMapError::UnsupportedTarget);
+    }
+    let channel_map = target
+        .d0()
+        .channel_map()
+        .ok_or(Flat7xSourceRoleMapError::D0ChannelMapMismatch { actual: 0 })?;
+    let heights = target.reconstruction_layout().uses_height_pair();
+    let mut role_rows = JOC_CARRIER_ROLE_ROWS;
+    let mut required = REQUIRED_BED_ROLES;
+    if heights {
+        role_rows[5] = (Flat7xJocCarrierRole::TopFrontLeft, "top_front_left");
+        role_rows[6] = (Flat7xJocCarrierRole::TopFrontRight, "top_front_right");
+        required[6] = "top_front_left";
+        required[7] = "top_front_right";
+    }
+    // Rendered role indices refer to this eight-bus mixer, independent of physical host order.
+    let rows = required
+        .into_iter()
+        .zip(0u8..)
+        .map(|(role, slot)| {
+            (
+                role,
+                CarrierPcmRow::Rendered(PhysicalHostIndex::from_slot(slot)),
+            )
+        })
+        .collect();
+    let input_count = u16::try_from(scene.order().len())
+        .map_err(|_| Flat7xSourceRoleMapError::UnsupportedTarget)?;
+    assemble_source_role_map(
+        input_count,
+        Some((scene.layout(), scene.order().to_vec())),
+        channel_map,
+        heights,
+        &rows,
+        required,
+        role_rows,
+    )
+}
+
+fn assemble_source_role_map(
+    physical_row_count: u16,
+    fixed_input_order: Option<(ChannelLayout, Vec<SpeakerRole>)>,
+    channel_map: DependentChannelMap,
+    heights: bool,
+    rows_by_role: &BTreeMap<&str, CarrierPcmRow>,
+    required: [&str; 8],
+    role_rows: [(Flat7xJocCarrierRole, &str); 7],
+) -> Result<Flat7xProvisionalSourceRoleMap, Flat7xSourceRoleMapError> {
     let i0_rows = I0_ROLE_ROWS.map(|(role, speaker_role)| Flat7xI0RowBinding {
         role,
         row: rows_by_role[speaker_role],
@@ -817,6 +975,7 @@ pub fn build_flat7x_provisional_source_role_map(
     }
 
     Ok(Flat7xProvisionalSourceRoleMap {
+        fixed_input_order,
         physical_row_count,
         i0_rows,
         d0_rows,
@@ -834,6 +993,77 @@ mod tests {
         include_bytes!("../../tests/fixtures/selected_adm_graph/source_metadata.xml");
     const CHNA: &[u8] =
         include_bytes!("../../tests/fixtures/selected_adm_graph/source_track_associations.bin");
+
+    #[test]
+    fn fixed_channel_seven_carriers_preserve_speaker_order_and_direct_lfe() {
+        use crate::frontend::channel_scene::SpeakerRole::*;
+        let output_layouts = [
+            JocReconstructionLayout::Flat7x,
+            JocReconstructionLayout::FivePointOnePlusHeight,
+            JocReconstructionLayout::HeightPairWithPhase,
+        ];
+        for layout in ChannelLayout::ALL {
+            let scene = ChannelScene::new(layout, layout.speakers()).unwrap();
+            let mut reversed = layout.speakers().to_vec();
+            reversed.reverse();
+            let swapped = ChannelScene::new(layout, &reversed).unwrap();
+            let mut pcm = vec![vec![0; PCM_SAMPLES_PER_SOURCE]; scene.order().len()];
+            for (slot, row) in pcm.iter_mut().enumerate() {
+                row[slot] = 0.75f32.to_bits();
+                row[64] = (0.1 / (slot + 1) as f32).to_bits();
+            }
+            let reordered = pcm.iter().rev().cloned().collect::<Vec<_>>();
+            for output in output_layouts {
+                let mix = Flat7xSceneMix::render_fixed_channels(output, &scene, &pcm).unwrap();
+                let other =
+                    Flat7xSceneMix::render_fixed_channels(output, &swapped, &reordered).unwrap();
+                let view = mix.pcm_view();
+                let bus = view.seven_carrier_input();
+                let rows = bus.rows_in_target_order();
+                assert_eq!(
+                    rows,
+                    other
+                        .pcm_view()
+                        .seven_carrier_input()
+                        .rows_in_target_order()
+                );
+                assert_eq!(view.d0().rows(), other.pcm_view().d0().rows());
+                assert_eq!(view.i0().rows(), other.pcm_view().i0().rows());
+                assert_ne!(mix.role_map(), other.role_map());
+                assert!(project_flat7x_source_pcm_rows(mix.role_map(), &pcm).is_err());
+                assert!(bus.role_bindings().iter().all(|b| b.row().is_rendered()));
+                assert_eq!(
+                    bus.role_bindings()[5].role(),
+                    if output.uses_height_pair() {
+                        Flat7xJocCarrierRole::TopFrontLeft
+                    } else {
+                        Flat7xJocCarrierRole::LeftRearSurround
+                    }
+                );
+                let idx = |role| scene.order().iter().position(|s| *s == role);
+                let lfe = idx(Lfe).unwrap();
+                assert_eq!(view.i0().rows()[5], &pcm[lfe]);
+                assert!(rows.iter().all(|row| row[lfe] == 0));
+                assert_eq!(rows[2][idx(FrontCenter).unwrap()], 0.75f32.to_bits());
+                if let Some(rear) = idx(BackLeft) {
+                    assert_eq!(
+                        rows[if output.uses_height_pair() { 3 } else { 5 }][rear],
+                        0.75f32.to_bits()
+                    );
+                }
+                if let Some(top) = idx(TopMiddleLeft) {
+                    assert_eq!(
+                        rows[if output.uses_height_pair() { 5 } else { 3 }][top],
+                        0.75f32.to_bits()
+                    );
+                }
+                if let Some(wide) = idx(WideLeft) {
+                    assert!(f32::from_bits(rows[0][wide]) > 0.0);
+                    assert!(f32::from_bits(rows[3][wide]) > 0.0);
+                }
+            }
+        }
+    }
 
     // The 36-row case is a fixture-derived CHNA prefix used to exercise the profile shape gate;
     // it is not presented as an independently captured 36-row ADM resource.
@@ -881,7 +1111,7 @@ mod tests {
                     SelectedTrackKind::DirectSpeakersBed { role: bed_role, .. }
                         if bed_role == role =>
                     {
-                        Some(AdmPcmRow(track.physical_host()))
+                        Some(CarrierPcmRow::Source(track.physical_host()))
                     }
                     _ => None,
                 })
