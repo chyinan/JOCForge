@@ -197,18 +197,31 @@ impl<R: Read + Seek> PcmReader<R> {
     /// physical order. With an absent mask the named layout selects its
     /// documented canonical order, unless the caller supplies another order.
     pub fn wave(
-        mut source: R,
+        source: R,
         layout: ChannelLayout,
         order: Option<&[SpeakerRole]>,
     ) -> io::Result<Self> {
+        Self::wave_with_layout(source, Some(layout), order)
+    }
+
+    /// A nonzero speaker mask can identify a unique layout. A maskless input
+    /// requires a declared layout even when its channel count is unique.
+    pub fn wave_with_layout(
+        mut source: R,
+        layout: Option<ChannelLayout>,
+        order: Option<&[SpeakerRole]>,
+    ) -> io::Result<Self> {
         let header = wave_pcm::read_header(&mut source)?;
-        if usize::from(header.channels) != layout.speakers().len() {
+        if layout.is_some_and(|layout| usize::from(header.channels) != layout.speakers().len()) {
             return Err(invalid(
                 "WAVE channel count differs from the selected layout",
             ));
         }
-        let physical_order = if header.channel_mask == 0 {
-            order.unwrap_or(layout.speakers()).to_vec()
+        let scene = if header.channel_mask == 0 {
+            let layout = layout
+                .ok_or_else(|| invalid("WAVE without a speaker mask requires a channel layout"))?;
+            ChannelScene::new(layout, order.unwrap_or(layout.speakers()))
+                .map_err(|error| invalid(error.to_string()))?
         } else {
             let roles = wave_pcm::mask_roles(header.channel_mask)?;
             if order.is_some_and(|order| order != roles) {
@@ -216,10 +229,23 @@ impl<R: Read + Seek> PcmReader<R> {
                     "WAVE channel mask conflicts with the explicit channel order",
                 ));
             }
-            roles
+            if let Some(layout) = layout {
+                ChannelScene::new(layout, &roles).map_err(|error| invalid(error.to_string()))?
+            } else {
+                let mut candidates = ChannelLayout::ALL
+                    .into_iter()
+                    .filter(|candidate| candidate.speakers().len() == roles.len())
+                    .filter_map(|candidate| ChannelScene::new(candidate, &roles).ok());
+                match (candidates.next(), candidates.next()) {
+                    (Some(scene), None) => scene,
+                    _ => {
+                        return Err(invalid(
+                            "WAVE speaker mask does not identify a unique supported layout",
+                        ));
+                    }
+                }
+            }
         };
-        let scene = ChannelScene::new(layout, &physical_order)
-            .map_err(|error| invalid(error.to_string()))?;
         Ok(Self::new(
             source,
             scene,

@@ -180,6 +180,27 @@ fn maskless_wave_honors_explicit_order_or_the_named_layout() {
 }
 
 #[test]
+fn only_a_complete_nonzero_speaker_mask_can_identify_the_layout() {
+    for (name, mask) in [
+        ("5.1", 0x60f_u32),
+        ("5.1", 0x3f),
+        ("7.1", 0x63f),
+        ("5.1.4", 0x2d60f),
+        ("7.1.4", 0x2d63f),
+    ] {
+        let channels = mask.count_ones() as u16;
+        let format = wave_format(1, channels, 16, Some((16, mask)));
+        let bytes = wave(*b"RIFF", &format, &vec![0; 2 * usize::from(channels)]);
+        let input = PcmReader::wave_with_layout(Cursor::new(bytes), None, None).unwrap();
+        assert_eq!(input.scene().layout(), layout(name));
+    }
+    for extension in [None, Some((16, 0)), Some((16, 0x6c3))] {
+        let bytes = wave(*b"RIFF", &wave_format(1, 6, 16, extension), &[0; 12]);
+        assert!(PcmReader::wave_with_layout(Cursor::new(bytes), None, None).is_err());
+    }
+}
+
+#[test]
 fn wave_extensible_valid_bits_are_left_aligned_and_padding_is_checked() {
     let format = wave_format(1, 6, 32, Some((24, 0x60f)));
     let samples = [i32::MIN, -(1 << 30), -256, 0, 256, i32::MAX - 255];
