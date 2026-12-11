@@ -65,7 +65,10 @@ pub fn encode_ac3_core(
 ) -> Result<[u8; 2560], String> {
     use jocforge_domain::codec::ac3_audio_block::produce_i0_audio_block_series_with_lfe;
     let budget = I0AudioBlockSeriesBudget::new(20480);
-    let mut policy = flat7x_i0_audio_block_policy_v1(I0BapCandidateQ::new(0).unwrap()).unwrap();
+    let mut policy = flat7x_i0_audio_block_policy_v1(
+        I0BapCandidateQ::new(0).ok_or("invalid AC-3 quantization code")?,
+    )
+    .ok_or("invalid AC-3 audio block policy")?;
     for (block, code) in policy.blocks.iter_mut().zip(bsi.dynamic_range_codes()) {
         block.dynamic_range_code = code;
     }
@@ -76,7 +79,7 @@ pub fn encode_ac3_core(
         ..Flat7xI0Ac3FrameHeaderFields::official_demo_sample_non_crc_fields()
     };
     for q in (0..=1008).rev().step_by(16) {
-        let q = I0BapCandidateQ::new(q).unwrap();
+        let q = I0BapCandidateQ::new(q).ok_or("invalid AC-3 quantization code")?;
         if probe.as_ref().is_some_and(|p| p.exceeds_budget(q)) {
             continue;
         }
@@ -102,7 +105,7 @@ pub fn encode_ac3_core(
             Err(Flat7xI0FrameAssemblyError::FrameSpanMismatch {
                 actual_bits,
                 required_bits,
-            }) if actual_bits > required_bits => continue,
+            }) if actual_bits > required_bits => {}
             Err(e) => return Err(format!("AC-3 syncframe: {e:?}")),
         }
     }
@@ -1266,7 +1269,7 @@ mod pair_access_unit_integration_tests {
             },
         },
         joc::emdf::metadata_owner::test_support::{
-            Flat7xReceiptGateMetadataTestInputs, flat7x_receipt_gate_metadata_for_test,
+            Flat7xReceiptGateMetadataTestInputs,
             flat7x_receipt_gate_metadata_for_test_with_payload_sequence,
         },
         profile::{
@@ -1363,25 +1366,6 @@ mod pair_access_unit_integration_tests {
         )
         .unwrap();
         (source_generation_receipt, block2_source_receipt)
-    }
-
-    fn d0_block2_source_receipt_with_generation_for_test<'a>(
-        identity: &Flat7xD0SourceIdentity,
-        source_generation_receipt: &Flat7xD0SourceGenerationReceipt,
-        container: &'a [u8],
-    ) -> D0Block2SourceReceipt<'a> {
-        let source_index = identity.source_index();
-        D0Block2SourceReceipt::synthetic_for_source_for_test(
-            source_generation_receipt,
-            source_generation_receipt,
-            (12, 13),
-            (
-                source_index,
-                jocforge_domain::timeline::JocGeneratedWriterIndex::new(source_index.value()),
-            ),
-            container,
-        )
-        .unwrap()
     }
 
     fn bind_block2_source_receipt_for_test<'a>(
@@ -2164,8 +2148,7 @@ mod pair_access_unit_integration_tests {
                 "wire_bytes": 16,
                 "body_bytes": 12
             }),
-            &source_generation_receipt,
-            f13_lineage.clone(),
+            (&source_generation_receipt, f13_lineage.clone()),
         )
         .unwrap();
         assert_eq!(
@@ -2508,7 +2491,7 @@ mod pair_access_unit_integration_tests {
         assert_eq!(d0_receipt.frame_auxbits_span().start_bit() % 8, 0);
         let tail_start = usize::try_from(d0_receipt.frame_auxbits_span().start_bit() / 8).unwrap();
         assert_eq!(
-            &candidate.access_unit_bytes()[2_560 + tail_start..2_560 + tail_start + 1],
+            &candidate.access_unit_bytes()[(2_560 + tail_start)..=(2_560 + tail_start)],
             &[0]
         );
         assert_eq!(

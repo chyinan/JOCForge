@@ -326,9 +326,9 @@ pub(crate) fn published_payload_candidate_with_source_generation_for_test(
     provider: &KeylessIntegrityProvider,
     zero_slot_container: &[u8],
     terminal_layout: &serde_json::Value,
-    source_generation_receipt: &Flat7xD0SourceGenerationReceipt,
-    f13_source_lineage: D0Block2F13SourceLineage,
+    lineage: (&Flat7xD0SourceGenerationReceipt, D0Block2F13SourceLineage),
 ) -> Result<F14kSourceCandidate, F14kSourceBridgeError> {
+    let (source_generation_receipt, f13_source_lineage) = lineage;
     published_payload_candidate_with_source_generation(
         source_index,
         dispatch,

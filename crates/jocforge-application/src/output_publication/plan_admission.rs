@@ -1207,8 +1207,10 @@ pub(super) fn admit_selected_f15_plan_for_profile(
     // check below still runs, and the file targets keep the strict absolute-path requirement.
     let namespace_free = final_destination
         .strip_prefix(MEMORY_DESTINATION_SCHEME)
-        .filter(|product| !product.is_empty() && !product.contains('/') && !product.contains('\\'))
-        .is_some();
+        .as_ref()
+        .is_some_and(|product| {
+            !product.is_empty() && !product.contains('/') && !product.contains('\\')
+        });
     if !namespace_free && !final_path.is_absolute() {
         return Err(F15PlanAdmissionError::InvalidFinalDestinationIdentity);
     }
@@ -1342,7 +1344,7 @@ mod tests {
             assert_eq!(output.frame_bytes(), frame_bytes);
             assert_eq!(
                 output.expected_product_bytes(),
-                4_247 * u64::try_from(frame_bytes).unwrap()
+                4_247 * u64::from(frame_bytes)
             );
         }
     }
