@@ -2,7 +2,7 @@
 
 # JOCForge
 
-将 48 kHz ADM BWF 母版编码为 E-AC-3 JOC 音轨。独立 Rust 编码器读取声床、动态对象及其位置，写出音频载体、对象重建系数和空间元数据。
+将 48 kHz ADM BWF 母版或固定扬声器布局的多声道 PCM 编码为 E-AC-3 JOC 音轨。ADM BWF 路径读取声床音频和动态对象的位置；从当前源码构建的 `encode-pcm` 可读取 WAVE 或交错裸 PCM，使用各声道的固定扬声器位置，支持最高 9.1.6 的输入布局。输入布局和输出 JOC 重建配置可独立选择。
 
 [快速开始](quick-start.md){ .md-button .md-button--primary }
 [从 crates.io 安装](crates-io.md){ .md-button }
