@@ -2745,7 +2745,9 @@ fn normalize_new_output(path: &Path) -> Result<PathBuf, EncodeRequestError> {
     Ok(normalized_parent.join(file_name))
 }
 
-fn validate_flat7x_experimental_candidate_path(path: &Path) -> Result<(), EncodeRequestError> {
+pub(crate) fn validate_flat7x_experimental_candidate_path(
+    path: &Path,
+) -> Result<(), EncodeRequestError> {
     // A browser target publishes into memory, so there is no candidate file name or attempt
     // directory to validate. The layout and extent checks still run in the capture path.
     #[cfg(target_arch = "wasm32")]

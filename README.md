@@ -108,6 +108,8 @@ jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx
 
 The quick start includes a self-generated 7.1.4 tone and the slot order for all nine input layouts. [English](docs/site/quick-start.md#fixed-speaker-pcm) · [简体中文](docs/site/quick-start.zh.md#固定声道-pcm)
 
+The streaming APIs report access-unit timestamps and presentation trims for player integration. [C header](crates/jocforge-capi/include/jocforge_pcm.h) · [Rust example](crates/jocforge-cli/examples/encode_speaker_tone.rs) · [C example](crates/jocforge-capi/examples/encode_speaker_tone.c) · [Render validation](docs/implementation/fixed-speaker-pcm-render-validation.md) · [Streaming performance](docs/implementation/pcm-stream-performance.md)
+
 ## Verified end to end
 
 - Full-length 5.1 encodes verified at all six bitrates (384–1024 kbps), with reference-encoder A/B measurements.

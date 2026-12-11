@@ -8,11 +8,19 @@ use std::{
     path::Path,
 };
 
+/// Selects the default session gate or the explicitly requested experimental Flat7x path.
+#[derive(Clone, Copy, Debug)]
+pub enum StreamAdmission {
+    Standard,
+    ExperimentalFlat7x,
+}
+
 /// Pushes the input in bounded blocks and flushes each complete AU to the host.
 pub fn write_pcm_stream(
     mut reader: PcmReader<impl Read>,
     writer: &mut impl Write,
     config: PcmStreamConfig,
+    admission: StreamAdmission,
 ) -> io::Result<()> {
     let scene = reader.scene();
     if config.channel_layout != scene.layout()
@@ -28,7 +36,11 @@ pub fn write_pcm_stream(
         ));
     }
     let channels = scene.order().len();
-    let mut session = PcmEncoderSession::new(config).map_err(io::Error::other)?;
+    let mut session = match admission {
+        StreamAdmission::Standard => PcmEncoderSession::new(config),
+        StreamAdmission::ExperimentalFlat7x => PcmEncoderSession::new_experimental_flat7x(config),
+    }
+    .map_err(io::Error::other)?;
     loop {
         let block = reader.read_frames(1536)?;
         if block.is_empty() {
@@ -66,7 +78,12 @@ pub fn write_pcm_stream_file(
     reader: PcmReader<impl Read>,
     path: &Path,
     config: PcmStreamConfig,
+    admission: StreamAdmission,
 ) -> io::Result<()> {
+    if matches!(admission, StreamAdmission::ExperimentalFlat7x) {
+        crate::encode_request::validate_flat7x_experimental_candidate_path(path)
+            .map_err(io::Error::other)?;
+    }
     if path.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -74,7 +91,7 @@ pub fn write_pcm_stream_file(
         ));
     }
     let mut staging = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-    write_pcm_stream(reader, staging.as_file_mut(), config)?;
+    write_pcm_stream(reader, staging.as_file_mut(), config, admission)?;
     staging.as_file().sync_all()?;
     staging.persist_noclobber(path)?;
     Ok(())

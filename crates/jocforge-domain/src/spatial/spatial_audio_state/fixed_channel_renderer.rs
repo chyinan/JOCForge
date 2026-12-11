@@ -40,17 +40,16 @@ struct ChannelBlock {
 
 impl ChannelBlock {
     fn from_pcm(
-        scene: &ChannelScene,
+        target_slots: &[Option<usize>],
         lineage: CallbackLineageIdentity,
         rows: &[Vec<u32>],
     ) -> Result<Self, FixedChannelRenderError> {
-        if rows.len() != scene.channels().len() || rows.iter().any(|row| row.len() != FRAME_SAMPLES)
-        {
+        if rows.len() != target_slots.len() || rows.iter().any(|row| row.len() != FRAME_SAMPLES) {
             return Err(FixedChannelRenderError::PcmShape);
         }
         let mut samples = vec![0.0; TYPE10_ROWS * FRAME_SAMPLES];
-        for (channel, row) in scene.channels().iter().zip(rows) {
-            let row_index = channel.speaker().target_slot().map_or(0, |slot| slot + 1);
+        for (target, row) in target_slots.iter().zip(rows) {
+            let row_index = target.map_or(0, |slot| slot + 1);
             let start = row_index * FRAME_SAMPLES;
             for (dest, bits) in samples[start..start + FRAME_SAMPLES].iter_mut().zip(row) {
                 *dest = f32::from_bits(*bits);
@@ -132,6 +131,7 @@ impl FixedChannelInputIdentity {
 /// Owns the two-callback input delay, fixed-target reader and receiver for one PCM programme.
 pub struct FixedChannelRenderer {
     scene: ChannelScene,
+    target_slots: Vec<Option<usize>>,
     source: FixedChannelInputIdentity,
     reader: ReaderTargetState,
     audio: SpatialAudioMachine,
@@ -147,6 +147,9 @@ impl FixedChannelRenderer {
         object_count: JocObjectCount,
         strict_oamd: bool,
     ) -> Result<Self, FixedChannelRenderError> {
+        let target_slots = scene
+            .coded_target_slots(object_count)
+            .map_err(FixedChannelRenderError::Scene)?;
         let audio = SpatialAudioMachine::new_cold(profile)
             .map_err(FixedChannelRenderError::SpatialOwner)?;
         let mut reader = ReaderTargetState::cold();
@@ -155,6 +158,7 @@ impl FixedChannelRenderer {
         reader.trim = MainTargetTrim::AfterFold(trim);
         Ok(Self {
             scene,
+            target_slots,
             source: source.into(),
             reader,
             audio,
@@ -180,7 +184,7 @@ impl FixedChannelRenderer {
         {
             return Err(FixedChannelRenderError::CallbackOrder);
         }
-        let current = ChannelBlock::from_pcm(&self.scene, lineage, pcm_rows)?;
+        let current = ChannelBlock::from_pcm(&self.target_slots, lineage, pcm_rows)?;
         let lineage = &current.lineage;
         if phase != CallbackPhase::Normal && current.samples.iter().any(|&sample| sample != 0.0) {
             return Err(FixedChannelRenderError::DrainInput);
@@ -283,6 +287,7 @@ impl FixedChannelRenderer {
 pub enum FixedChannelRenderError {
     CallbackOrder,
     PcmShape,
+    Scene(crate::frontend::channel_scene::ChannelSceneError),
     PcmSample,
     DrainInput,
     Reader(&'static str),
@@ -296,6 +301,7 @@ impl fmt::Display for FixedChannelRenderError {
             Self::CallbackOrder => {
                 f.write_str("fixed-channel callback identity or sequence mismatch")
             }
+            Self::Scene(error) => error.fmt(f),
             Self::PcmShape => {
                 f.write_str("fixed-channel PCM requires 1536 samples per declared role")
             }
@@ -333,7 +339,12 @@ mod tests {
         let scene =
             ChannelScene::new(ChannelLayout::FiveOne, ChannelLayout::FiveOne.speakers()).unwrap();
         let mut pcm = vec![vec![0; FRAME_SAMPLES]; scene.order().len()];
-        let block = ChannelBlock::from_pcm(&scene, lineage(), &pcm).unwrap();
+        let block = ChannelBlock::from_pcm(
+            &scene.coded_target_slots(JocObjectCount::Fifteen).unwrap(),
+            lineage(),
+            &pcm,
+        )
+        .unwrap();
         let live = FixedChannelInputIdentity::StreamEpoch {
             declaration_sha256: [3; 32],
             epoch: 4,
@@ -353,7 +364,12 @@ mod tests {
             next_epoch.source_axis_digest(&block, CallbackPhase::Normal)
         );
         pcm[0][1] = 0.25f32.to_bits();
-        let changed = ChannelBlock::from_pcm(&scene, lineage(), &pcm).unwrap();
+        let changed = ChannelBlock::from_pcm(
+            &scene.coded_target_slots(JocObjectCount::Fifteen).unwrap(),
+            lineage(),
+            &pcm,
+        )
+        .unwrap();
         assert_ne!(
             digest,
             live.source_axis_digest(&changed, CallbackPhase::Normal)
@@ -363,7 +379,12 @@ mod tests {
             lineage().attempt_id(),
             FrontendCallbackIndex::new(1),
         );
-        let next_block = ChannelBlock::from_pcm(&scene, next, &pcm).unwrap();
+        let next_block = ChannelBlock::from_pcm(
+            &scene.coded_target_slots(JocObjectCount::Fifteen).unwrap(),
+            next,
+            &pcm,
+        )
+        .unwrap();
         assert_ne!(
             live.source_axis_digest(&changed, CallbackPhase::Normal),
             live.source_axis_digest(&next_block, CallbackPhase::Normal)
@@ -410,7 +431,12 @@ mod tests {
         for (lane, row) in input.iter_mut().enumerate() {
             row[lane] = (-0.625f32).to_bits();
         }
-        let block = ChannelBlock::from_pcm(&scene, lineage(), &input).unwrap();
+        let block = ChannelBlock::from_pcm(
+            &scene.coded_target_slots(JocObjectCount::Fifteen).unwrap(),
+            lineage(),
+            &input,
+        )
+        .unwrap();
         let target_order = [
             SpeakerRole::Lfe,
             SpeakerRole::FrontLeft,
@@ -439,11 +465,19 @@ mod tests {
         }
         input[0][0] = f32::NAN.to_bits();
         assert!(matches!(
-            ChannelBlock::from_pcm(&scene, lineage(), &input),
+            ChannelBlock::from_pcm(
+                &scene.coded_target_slots(JocObjectCount::Fifteen).unwrap(),
+                lineage(),
+                &input
+            ),
             Err(FixedChannelRenderError::PcmSample)
         ));
         assert!(matches!(
-            ChannelBlock::from_pcm(&scene, lineage(), &input[1..]),
+            ChannelBlock::from_pcm(
+                &scene.coded_target_slots(JocObjectCount::Fifteen).unwrap(),
+                lineage(),
+                &input[1..]
+            ),
             Err(FixedChannelRenderError::PcmShape)
         ));
     }

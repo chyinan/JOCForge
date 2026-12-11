@@ -409,6 +409,47 @@ impl ChannelScene {
         })
     }
 
+    /// Every fixed speaker except the direct LFE needs its own coded object.
+    pub fn validate_object_count(
+        &self,
+        count: crate::joc::JocObjectCount,
+    ) -> Result<(), ChannelSceneError> {
+        let required = self.channels.len() - 1;
+        if required > count as usize {
+            return Err(ChannelSceneError::ObjectBudget {
+                layout: self.layout,
+                required,
+                available: count as usize,
+            });
+        }
+        Ok(())
+    }
+
+    /// Physical lane to target slot. A reduced-count group receives at most one source,
+    /// so its QMF sum and OAMD position both belong to that same speaker.
+    pub(crate) fn coded_target_slots(
+        &self,
+        count: crate::joc::JocObjectCount,
+    ) -> Result<Vec<Option<usize>>, ChannelSceneError> {
+        self.validate_object_count(count)?;
+        if count == crate::joc::JocObjectCount::Fifteen {
+            return Ok(self.order.iter().map(|role| role.target_slot()).collect());
+        }
+        let mut assigned = vec![None; self.order.len()];
+        let present = SpeakerRole::ALL
+            .into_iter()
+            .filter(|role| *role != SpeakerRole::Lfe && self.order.contains(role));
+        for (object, role) in present.enumerate() {
+            let host = self
+                .order
+                .iter()
+                .position(|&speaker| speaker == role)
+                .ok_or(ChannelSceneError::Geometry)?;
+            assigned[host] = Some(count.source_slots(object).start);
+        }
+        Ok(assigned)
+    }
+
     pub const fn layout(&self) -> ChannelLayout {
         self.layout
     }
@@ -436,6 +477,11 @@ pub enum ChannelSceneError {
         layout: ChannelLayout,
         speaker: SpeakerRole,
     },
+    ObjectBudget {
+        layout: ChannelLayout,
+        required: usize,
+        available: usize,
+    },
     Geometry,
 }
 
@@ -451,6 +497,14 @@ impl fmt::Display for ChannelSceneError {
             Self::UnexpectedSpeaker { layout, speaker } => {
                 write!(f, "unexpected PCM speaker {speaker} for layout {layout}")
             }
+            Self::ObjectBudget {
+                layout,
+                required,
+                available,
+            } => write!(
+                f,
+                "fixed PCM layout {layout} requires {required} independent fullband objects, got {available}"
+            ),
             Self::Geometry => f.write_str("fixed speaker geometry unavailable"),
         }
     }
@@ -461,6 +515,45 @@ impl std::error::Error for ChannelSceneError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_counts_never_combine_two_fixed_speakers_into_one_object() {
+        use crate::joc::JocObjectCount;
+        for layout in ChannelLayout::ALL {
+            let original = ChannelScene::new(layout, layout.speakers()).unwrap();
+            let reversed = ChannelScene::new(
+                layout,
+                &layout.speakers().iter().copied().rev().collect::<Vec<_>>(),
+            )
+            .unwrap();
+            for count in [JocObjectCount::Eight, JocObjectCount::Twelve] {
+                if layout.speakers().len() - 1 > count as usize {
+                    assert!(matches!(
+                        original.validate_object_count(count),
+                        Err(ChannelSceneError::ObjectBudget { .. })
+                    ));
+                    continue;
+                }
+                let slots = original.coded_target_slots(count).unwrap();
+                assert!(
+                    slots
+                        .iter()
+                        .rev()
+                        .copied()
+                        .eq(reversed.coded_target_slots(count).unwrap())
+                );
+                assert_eq!(slots.iter().flatten().count(), layout.speakers().len() - 1);
+                for group in 0..count as usize {
+                    let members = slots
+                        .iter()
+                        .flatten()
+                        .filter(|slot| count.source_slots(group).contains(slot))
+                        .count();
+                    assert!(members <= 1, "{layout} group {group} has {members} sources");
+                }
+            }
+        }
+    }
 
     #[test]
     fn all_layouts_bind_the_same_spatial_targets_after_reordering() {

@@ -3,8 +3,12 @@
 
 use std::{
     fs,
+    io::{Read, Write},
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 fn run(directory: &Path, arguments: &[&str]) -> Output {
@@ -133,6 +137,24 @@ fn wave_and_raw_with_reordered_speakers_encode_identically() {
     let missing_layout = run(directory.path(), &["input.wav", "unspecified.ec3"]);
     assert!(!missing_layout.status.success());
     assert!(!directory.path().join("unspecified.ec3").exists());
+    let ordered = run(
+        directory.path(),
+        &[
+            "input.wav",
+            "roles.ec3",
+            "--channel-order",
+            "FL,FR,FC,LFE,SL,SR,BL,BR,TFL,TFR,TBL,TBR",
+        ],
+    );
+    assert!(
+        ordered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ordered.stderr)
+    );
+    assert_eq!(
+        encoded,
+        fs::read(directory.path().join("roles.ec3")).unwrap()
+    );
 }
 
 #[test]
@@ -206,4 +228,148 @@ fn invalid_input_options_report_the_error_without_publishing() {
         assert!(output.stdout.is_empty());
         assert!(!directory.path().join("out.ec3").exists());
     }
+}
+
+#[test]
+fn binary_pipe_emits_a_complete_au_before_eof() {
+    let directory = tempfile::tempdir().unwrap();
+    let pcm = cue_in_order([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    let settings = [
+        "--input-format",
+        "s16le",
+        "--sample-rate",
+        "48000",
+        "--channel-layout",
+        "7.1.4",
+        "--custom-dialnorm",
+        "-24",
+        "--line-mode-drc-profile",
+        "none",
+        "--rf-mode-drc-profile",
+        "none",
+    ];
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jocforge"))
+        .current_dir(directory.path())
+        .args(["encode-pcm", "-", "-"])
+        .args(settings)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let (ready, received) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut first = [0; 4096];
+        let result = output.read_exact(&mut first);
+        let available = result.is_ok() && first.starts_with(&[0x0b, 0x77]);
+        ready.send(available).unwrap();
+        let mut bytes = Vec::from(first);
+        output.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    let lookahead = 7680 * 12 * 2;
+    input.write_all(&pcm[..lookahead]).unwrap();
+    if received.recv_timeout(Duration::from_secs(45)) != Ok(true) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the PCM pipe did not return the first complete 1024 kbps AU while stdin was open");
+    }
+    input.write_all(&pcm[lookahead..]).unwrap();
+    drop(input);
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = reader.join().unwrap();
+    fs::write(directory.path().join("tone.pcm"), &pcm).unwrap();
+    let file = run(
+        directory.path(),
+        &[&["tone.pcm", "tone.ec3"][..], &settings].concat(),
+    );
+    assert!(
+        file.status.success(),
+        "{}",
+        String::from_utf8_lossy(&file.stderr)
+    );
+    assert_eq!(bytes, fs::read(directory.path().join("tone.ec3")).unwrap());
+    let mut truncated = pcm;
+    truncated.pop();
+    fs::write(directory.path().join("short.pcm"), truncated).unwrap();
+    let failure = run(
+        directory.path(),
+        &[&["short.pcm", "missing.ec3"][..], &settings].concat(),
+    );
+    assert!(!failure.status.success());
+    assert!(!directory.path().join("missing.ec3").exists());
+}
+
+#[test]
+fn experimental_stream_requires_opt_in_and_a_candidate_filename() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("in.pcm"),
+        cue_in_order([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+    )
+    .unwrap();
+    let settings = [
+        "--input-format",
+        "s16le",
+        "--sample-rate",
+        "48000",
+        "--channel-layout",
+        "7.1.4",
+        "--joc-layout",
+        "idx1",
+        "--total-rate",
+        "1664",
+        "--custom-dialnorm",
+        "-24",
+        "--line-mode-drc-profile",
+        "none",
+        "--rf-mode-drc-profile",
+        "none",
+    ];
+    let rejected = run(root, &[&["in.pcm", "plain.ec3"][..], &settings].concat());
+    assert!(!rejected.status.success());
+    assert!(!root.join("plain.ec3").exists());
+    let rejected = run(
+        root,
+        &[
+            &["in.pcm", "plain.ec3", "--experimental-flat7x"][..],
+            &settings,
+        ]
+        .concat(),
+    );
+    assert!(!rejected.status.success());
+    assert!(!root.join("plain.ec3").exists());
+    fs::create_dir(root.join("candidate")).unwrap();
+    let admitted = run(
+        root,
+        &[
+            &[
+                "in.pcm",
+                "candidate/mix.candidate.ec3",
+                "--experimental-flat7x",
+            ][..],
+            &settings,
+        ]
+        .concat(),
+    );
+    assert!(
+        admitted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&admitted.stderr)
+    );
+    let pair = fs::read(root.join("candidate/mix.candidate.ec3")).unwrap();
+    assert!(!pair.is_empty());
+    for au in pair.chunks_exact(6656) {
+        assert_eq!(&au[..2], &[0x0b, 0x77]);
+        assert_eq!(&au[2560..2562], &[0x0b, 0x77]);
+    }
+    assert_eq!(pair.len() % 6656, 0);
 }

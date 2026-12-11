@@ -29,7 +29,7 @@ LAYOUTS = {
     "9.1.4": "FL FR FC LFE SL SR BL BR WL WR TFL TFR TBL TBR",
     "9.1.6": "FL FR FC LFE SL SR BL BR WL WR TFL TFR TML TMR TBL TBR",
 }
-CASES = ("channels", "antiphase", "silence", "short", "beq", "beq-safe")
+CASES = ("channels", "antiphase", "silence", "short", "beq", "beq-safe", "last-impulse", "last-tone")
 
 
 def channel_order(layout, explicit, render=False):
@@ -42,7 +42,7 @@ def channel_order(layout, explicit, render=False):
             raise ValueError(f"expected one of each speaker in {channels}")
         return order
     if render and layout.endswith(".2"):
-        raise ValueError("OpenJOC's .2 preset uses top-front. Render a custom top-middle layout and declare --render-order")
+        raise ValueError("OpenJOC labels its .2 preset top-front but uses top-middle geometry; declare the intended --render-order")
     if render and "BL" in channels:
         channels[4:8] = ["BL", "BR", "SL", "SR"]
     return channels
@@ -67,7 +67,7 @@ def marker(label):
     return out
 
 
-def make_pcm(case, order, short_samples):
+def make_pcm(case, order, short_samples, tail_role="FC", extra_silence=0):
     if case == "channels":
         out = np.zeros((len(order) * SLOT, len(order)))
         for i, label in enumerate(marker_order(order)):
@@ -78,6 +78,16 @@ def make_pcm(case, order, short_samples):
         out = np.zeros((short_samples, len(order)))
         out[0, order.index("FL")] = 0.5
         out[-1, order.index("FR")] = -0.375
+        return out
+    if case.startswith("last-"):
+        out = np.zeros((short_samples + extra_silence, len(order)))
+        if case == "last-impulse":
+            out[short_samples - 1, order.index(tail_role)] = 0.45
+        else:
+            length = min(short_samples, 640 if tail_role == "LFE" else 320)
+            hz = 63 if tail_role == "LFE" else 660
+            tone = 0.32 * np.sin(2 * np.pi * hz * np.arange(length) / RATE) * np.hanning(length)
+            out[short_samples - length:short_samples, order.index(tail_role)] = tone
         return out
     out = np.zeros((8 * SLOT, len(order)))
     if case == "antiphase":
@@ -246,9 +256,15 @@ def main():
         cmd.add_argument("--layout", required=True, choices=LAYOUTS)
         cmd.add_argument("--case", required=True, choices=CASES)
         cmd.add_argument("--source-order", help="comma-separated speaker tokens in input file order")
-    generate.add_argument("--short-samples", type=int, default=257)
+    generate.add_argument("--samples", "--short-samples", dest="short_samples", type=int, default=257,
+                          help="active programme length for short and last-* cases")
+    generate.add_argument("--tail-role", default="FC", help="speaker excited by last-* cases")
+    generate.add_argument("--extra-silence", type=int, default=0,
+                          help="append this many zero frames after the last-* input event")
     generate.add_argument("--format", choices=["PCM_16", "PCM_24", "PCM_32", "FLOAT"])
     measure.add_argument("render", type=Path)
+    measure.add_argument("--render-layout", choices=LAYOUTS,
+                         help="output preset, defaults to the source layout; may include extra speakers")
     measure.add_argument("--render-order", help="defaults to the OpenJOC preset speaker order")
     measure.add_argument("--max-delay", type=int, default=8192, help="symmetric search in samples")
     measure.add_argument("--report", type=Path, help="JSON file, defaults to stdout")
@@ -257,24 +273,24 @@ def main():
     args = parser.parse_args()
     src_order = channel_order(args.layout, args.source_order)
     if args.command == "generate":
-        if args.short_samples < 1:
-            parser.error("--short-samples must be positive")
+        if args.short_samples < 1 or args.extra_silence < 0 or args.tail_role not in src_order:
+            parser.error("use a positive sample count, an included tail speaker and nonnegative extra silence")
         sample_format = args.format or ("FLOAT" if args.case == "beq" else "PCM_24")
         if args.case == "beq" and sample_format != "FLOAT":
             parser.error("the over-full-scale BEQ case requires FLOAT")
-        pcm = make_pcm(args.case, src_order, args.short_samples)
+        pcm = make_pcm(args.case, src_order, args.short_samples, args.tail_role, args.extra_silence)
         sf.write(args.reference, pcm, RATE, subtype=sample_format, format="WAV")
         return
     if args.max_delay < 0 or (args.require_routing and args.case != "channels"):
         parser.error("use a nonnegative search limit and apply the routing check to channels")
-    out_order = channel_order(args.layout, args.render_order, render=True)
-    if set(out_order) != set(src_order):
-        parser.error("source and render speaker identities differ; supply matching render geometry")
+    out_order = channel_order(args.render_layout or args.layout, args.render_order, render=True)
+    if not set(src_order).issubset(out_order):
+        parser.error("the render geometry must contain each measured source speaker")
     source, source_rate = sf.read(args.reference, always_2d=True)
     decoded, decoded_rate = sf.read(args.render, always_2d=True)
-    for pcm, hz in [(source, source_rate), (decoded, decoded_rate)]:
-        if hz != RATE or pcm.shape[1] != len(src_order) or len(pcm) == 0 or not np.all(np.isfinite(pcm)):
-            parser.error(f"expected finite, nonempty {len(src_order)}-channel {RATE} Hz audio")
+    for pcm, hz, roles in [(source, source_rate, src_order), (decoded, decoded_rate, out_order)]:
+        if hz != RATE or pcm.shape[1] != len(roles) or len(pcm) == 0 or not np.all(np.isfinite(pcm)):
+            parser.error(f"expected finite, nonempty {len(roles)}-channel {RATE} Hz audio")
     result = report_metrics(source, decoded, src_order, out_order, args.case, args.max_delay)
     output = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
     if args.report:

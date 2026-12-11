@@ -34,7 +34,10 @@ pub(crate) fn stage_fixed_channel_targets(
     let mut target_sources = [None; TARGET_ROWS];
     let beds = selected_bed_source_points();
     let mut source_count = 0usize;
-    for channel in scene.channels() {
+    let slots = scene
+        .coded_target_slots(state.object_count)
+        .map_err(|_| ReaderTargetError::ProfileUnsupported)?;
+    for (channel, target) in scene.channels().iter().zip(slots) {
         let (id, xyz, attribute) = match channel.route() {
             ChannelRoute::DirectLfe => continue,
             ChannelRoute::Bed { role_id, xyz } => {
@@ -46,10 +49,7 @@ pub(crate) fn stage_fixed_channel_targets(
             }
             ChannelRoute::StaticObject { object_id, xyz } => (object_id, xyz, 0),
         };
-        let target = channel
-            .speaker()
-            .target_slot()
-            .ok_or(ReaderTargetError::InputError)?;
+        let target = target.ok_or(ReaderTargetError::InputError)?;
         xyz_words[target * 3..target * 3 + 3].copy_from_slice(&xyz.map(f32::to_bits));
         ids[target] = u32::from(id);
         attributes[target] = attribute;

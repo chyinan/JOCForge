@@ -175,6 +175,13 @@ fn maskless_wave_honors_explicit_order_or_the_named_layout() {
             assert_eq!(reader.scene().order(), layout.speakers());
             let reader = PcmReader::wave(Cursor::new(&source), layout, Some(&order)).unwrap();
             assert_eq!(reader.scene().order(), order);
+            let inferred =
+                PcmReader::wave_with_layout(Cursor::new(&source), None, Some(&order)).unwrap();
+            assert_eq!(inferred.scene().layout(), layout);
+            assert_eq!(inferred.scene().order(), order);
+            assert!(
+                PcmReader::wave_with_layout(Cursor::new(&source), None, Some(&order[1..])).is_err()
+            );
         }
     }
 }
@@ -307,6 +314,30 @@ fn hash_covers_entire_container_and_rewinds_the_handle() {
     let digest: [u8; 32] = Sha256::digest(&input).into();
     assert_eq!(pcm_resource_sha256(&mut source).unwrap(), digest);
     assert_eq!(source.stream_position().unwrap(), 0);
+}
+
+#[test]
+fn short_rf64_and_bw64_sizes_accept_zero_or_matching_ds64_entries() {
+    for id in [*b"RF64", *b"BW64"] {
+        let mut bytes = wave(id, &wave_format(1, 6, 16, None), &[0; 12]);
+        let riff_size = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        let data = bytes.len() - 16;
+        bytes[data..data + 4].copy_from_slice(&12_u32.to_le_bytes());
+        for (riff, samples, expected) in [
+            (u64::from(riff_size), 12_u64, true),
+            (0, 0, true),
+            (u64::from(riff_size) + 1, 12, false),
+            (u64::from(riff_size), 11, false),
+        ] {
+            bytes[20..28].copy_from_slice(&riff.to_le_bytes());
+            bytes[28..36].copy_from_slice(&samples.to_le_bytes());
+            assert_eq!(
+                PcmReader::wave(Cursor::new(&bytes), layout("5.1"), None).is_ok(),
+                expected
+            );
+        }
+    }
 }
 
 /// Simulates an RF64/BW64 header followed by a large, silent PCM extent.

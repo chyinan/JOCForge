@@ -3,10 +3,12 @@
 
 use clap::Args;
 use jocforge::{
-    encode_request::FileEncodeOptions,
-    pcm_encode::{ChannelLayout, PcmFileRequest, PcmSampleFormat, SpeakerRole, encode_pcm_file},
+    encode_request::{EncodeEvent, EncodePhase, FileEncodeOptions, JocObjectCount},
+    pcm_encode::{
+        ChannelLayout, PcmFileRequest, PcmSampleFormat, SpeakerRole, encode_pcm_file_with_events,
+    },
     pcm_stream::{PcmStreamConfig, SelectedDrcProfile},
-    pcm_transport::{PcmReader, write_pcm_stream, write_pcm_stream_file},
+    pcm_transport::{PcmReader, StreamAdmission, write_pcm_stream, write_pcm_stream_file},
 };
 use jocforge_application::meter_source_bridge::{CodecRateProfile, JocReconstructionLayout};
 use std::{
@@ -14,6 +16,7 @@ use std::{
     fs::File,
     io::{self, Read},
     path::{self, Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
 
 #[derive(Args)]
@@ -42,11 +45,14 @@ pub(crate) struct PcmArgs {
     /// Output JOC reconstruction layout.
     #[arg(long, value_name = "LAYOUT", value_parser = crate::command::joc_layout_parser(), default_value = "idx3")]
     joc_layout: JocReconstructionLayout,
+    /// Number of coded JOC objects. Reduced counts require an offline file with enough object slots.
+    #[arg(long, value_parser = crate::command::object_count_parser(), default_value = "15")]
+    joc_objects: JocObjectCount,
     /// Carrier bitrate in kbps, or D0 bitrate for a paired output.
-    #[arg(long, value_name = "KBPS", value_parser = ["384", "448", "576", "640", "768", "1024"])]
+    #[arg(long, value_name = "KBPS", value_parser = crate::command::carrier_rate_parser())]
     data_rate: Option<String>,
     /// Aggregate bitrate for paired output (idx1, idx2 or idx4).
-    #[arg(long, value_name = "KBPS", conflicts_with = "data_rate", value_parser = ["1024", "1088", "1216", "1280", "1408", "1664"])]
+    #[arg(long, value_name = "KBPS", conflicts_with = "data_rate", value_parser = crate::command::total_rate_parser(false))]
     total_rate: Option<String>,
     /// Dynamic range profile for line-mode playback.
     #[arg(long, value_name = "PROFILE", value_parser = ["none", "film_light", "film_standard", "music_light", "music_standard"], default_value = "film_light")]
@@ -54,22 +60,26 @@ pub(crate) struct PcmArgs {
     /// Dynamic range profile for RF-mode playback.
     #[arg(long, value_name = "PROFILE", value_parser = ["none", "film_light", "film_standard", "music_light", "music_standard"], default_value = "film_light")]
     rf_mode_drc_profile: String,
-    /// Use caller-declared dialnorm in dB (-31 to -1) for one-pass encoding. Required for pipes.
+    /// Set dialnorm in dB (-31 to -1) and use one-pass encoding. Pipes default to -31.
     #[arg(long, value_name = "DB", allow_hyphen_values = true, value_parser = clap::value_parser!(i8).range(-31..=-1))]
     custom_dialnorm: Option<i8>,
+    /// Opt in to experimental Flat7x (idx1) for a one-pass stream.
+    #[arg(long)]
+    experimental_flat7x: bool,
 }
 
 impl PcmArgs {
     pub(crate) fn encode(self) -> Result<(), Box<dyn Error>> {
+        if self.experimental_flat7x && self.joc_layout != JocReconstructionLayout::Flat7x {
+            return Err("--experimental-flat7x requires --joc-layout idx1 or flat7x".into());
+        }
         let codec_rate = if let Some(total) = &self.total_rate {
             if !self.joc_layout.uses_seven_carriers() {
                 return Err(
                     "--total-rate requires a paired JOC layout (idx1, idx2 or idx4)".into(),
                 );
             }
-            // A native pair reserves 640 kbps for the independent substream.
-            let dependent_rate = total.parse::<u32>()? - 640;
-            CodecRateProfile::from_kbps(dependent_rate)
+            crate::command::paired_codec_rate(total)
         } else {
             CodecRateProfile::from_xml_token(self.data_rate.as_deref().unwrap_or("1024"))
         }
@@ -78,7 +88,12 @@ impl PcmArgs {
             return self.encode_stream(codec_rate, dialnorm);
         }
         if self.input == Path::new("-") || self.output == Path::new("-") {
-            return Err("streaming PCM requires --custom-dialnorm DB (-31 to -1)".into());
+            return self.encode_stream(codec_rate, -31);
+        }
+        if self.experimental_flat7x {
+            return Err(
+                "use --custom-dialnorm or a pipe for the experimental Flat7x stream".into(),
+            );
         }
         let request = PcmFileRequest {
             input: path::absolute(self.input)?,
@@ -90,17 +105,21 @@ impl PcmArgs {
             joc_layout: self.joc_layout,
             codec_rate,
             options: FileEncodeOptions {
+                joc_objects: self.joc_objects,
                 line_mode_drc_profile: self.line_mode_drc_profile,
                 rf_mode_drc_profile: self.rf_mode_drc_profile,
                 dialogue_intelligence: false,
                 ..FileEncodeOptions::default()
             },
         };
-        encode_pcm_file(&request)?;
+        encode_pcm_file_with_events(&request, Some(&report_progress), &AtomicBool::new(false))?;
         Ok(())
     }
 
     fn encode_stream(&self, rate: CodecRateProfile, dialnorm: i8) -> Result<(), Box<dyn Error>> {
+        if self.joc_objects != JocObjectCount::Fifteen {
+            return Err("one-pass PCM currently requires --joc-objects 15".into());
+        }
         if let Some(format) = self.input_format {
             let layout = self.channel_layout.expect("raw PCM requires a layout");
             let input: Box<dyn Read> = if self.input == Path::new("-") {
@@ -153,11 +172,28 @@ impl PcmArgs {
             rf_drc: SelectedDrcProfile::from_xml_value(&self.rf_mode_drc_profile)
                 .expect("clap validates RF DRC"),
         };
-        if self.output == Path::new("-") {
-            write_pcm_stream(reader, &mut io::stdout().lock(), config)?;
+        let admission = if self.experimental_flat7x {
+            StreamAdmission::ExperimentalFlat7x
         } else {
-            write_pcm_stream_file(reader, &path::absolute(&self.output)?, config)?;
+            StreamAdmission::Standard
+        };
+        if self.output == Path::new("-") {
+            write_pcm_stream(reader, &mut io::stdout().lock(), config, admission)?;
+        } else {
+            write_pcm_stream_file(reader, &path::absolute(&self.output)?, config, admission)?;
         }
         Ok(())
+    }
+}
+
+fn report_progress(event: EncodeEvent) {
+    if let EncodeEvent::Progress(phase, done, total) = event {
+        if done == total || done % (total / 10).max(1) == 0 {
+            let label = match phase {
+                EncodePhase::Metering => "Metering",
+                EncodePhase::Encoding => "Encoding",
+            };
+            eprintln!("{label} {done}/{total}");
+        }
     }
 }
