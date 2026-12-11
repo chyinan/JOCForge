@@ -12,6 +12,7 @@ pub mod joc;
 pub mod meter;
 pub mod numeric;
 pub mod profile;
+pub mod programme_metadata;
 pub mod publication;
 pub mod source_axis;
 pub mod spatial;

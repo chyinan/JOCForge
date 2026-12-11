@@ -137,6 +137,98 @@ pub(super) struct TimerAdvance {
 #[cfg(test)]
 mod timer_vectors;
 
+#[cfg(test)]
+mod live_programme_tests {
+    use super::*;
+    use crate::{
+        frontend::{
+            channel_scene::{ChannelLayout, ChannelScene},
+            job_configuration::SelectedDrcProfile,
+        },
+        meter::prepared_job_identity::PreparedJobInputIdentity,
+        programme_metadata::{
+            DeclaredMetadataError, DeclaredProgrammeMetadata, ProgrammeMetadataOrigin,
+        },
+        transaction::{AttemptId, ProgrammeId},
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn live_declarations_keep_optional_id1_measurements_absent_across_timer_refreshes() {
+        let programme = ProgrammeId::new("live-declaration-test").unwrap();
+        let attempt = AttemptId::new(4);
+        let layout = ChannelLayout::SevenOneFour;
+        let scene = ChannelScene::new(layout, layout.speakers()).unwrap();
+        let profiles = [
+            SelectedDrcProfile::FilmLight,
+            SelectedDrcProfile::MusicStandard,
+        ];
+        let identity = |epoch, level| {
+            Arc::new(
+                PreparedJobInputIdentity::for_pcm_stream(
+                    programme.clone(),
+                    attempt,
+                    epoch,
+                    &scene,
+                    level,
+                    profiles,
+                )
+                .unwrap(),
+            )
+        };
+        let source = identity(7, -23);
+        assert_eq!(
+            DeclaredProgrammeMetadata::new(programme.clone(), AttemptId::new(5), source.clone()),
+            Err(DeclaredMetadataError::EpochIdentity)
+        );
+        assert_eq!(
+            DeclaredProgrammeMetadata::new(
+                ProgrammeId::new("other").unwrap(),
+                attempt,
+                source.clone()
+            ),
+            Err(DeclaredMetadataError::EpochIdentity)
+        );
+        let declared =
+            DeclaredProgrammeMetadata::new(programme.clone(), attempt, source.clone()).unwrap();
+        let original = declared.origin();
+        assert_eq!(declared.drc_profiles(), profiles);
+        assert!(matches!(
+            original,
+            ProgrammeMetadataOrigin::Declared { epoch: 7, .. }
+        ));
+        for changed in [identity(8, -23), identity(7, -27)] {
+            let other =
+                DeclaredProgrammeMetadata::new(programme.clone(), attempt, changed).unwrap();
+            assert_ne!(other.origin(), original);
+        }
+        let (drc, id1) = declared.into_parts();
+        assert_eq!(drc.state().programme_dialnorm(), Some(23));
+        let binding = drc.measurement().unwrap();
+        assert!(Arc::ptr_eq(
+            binding.prepared_job_input_identity().unwrap(),
+            &source
+        ));
+        assert!(binding.meter_terminal_sha256().is_none());
+        assert_eq!(id1.origin(), original);
+        assert_eq!(
+            id1.source_identity_sha256(),
+            source.resource().input_sha256()
+        );
+        assert_eq!(
+            id1.config_sha256(),
+            source.normalized_configuration().config_sha256()
+        );
+        let values = id1.json_values();
+        let mut timer = TimerState::cold();
+        for _ in 0..128 {
+            let advance = timer.advance(&values, 1536, false).unwrap();
+            assert_eq!(encode_id1_payload(&advance.output).unwrap(), [0, 0]);
+            timer = advance.next;
+        }
+    }
+}
+
 pub(super) fn encode_id1_payload(fields: &[i64; 9]) -> Result<Vec<u8>, MetadataOwnerError> {
     let mut writer = BitWriter::default();
     writer.write(0, 2);

@@ -85,20 +85,20 @@ impl NoneDrcSecondaryState {
     }
 }
 
-/// Measurement identity and frozen dialnorm bound to one standalone DRC root.
+/// Frozen programme metadata and its measured or declared origin for one DRC root.
 #[allow(dead_code)] // The selected parent receipt path is not wired yet.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct NoneDrcMeasurementBinding {
+pub(crate) struct DrcProgrammeBinding {
     programme_id: ProgrammeId,
     attempt: AttemptId,
     input_sha256: [u8; 32],
     config_sha256: [u8; 32],
-    meter_terminal_sha256: [u8; 32],
+    origin: crate::programme_metadata::ProgrammeMetadataOrigin,
     programme_dialnorm: u8,
     prepared_job_input_identity: Option<Arc<PreparedJobInputIdentity>>,
 }
 
-impl NoneDrcMeasurementBinding {
+impl DrcProgrammeBinding {
     pub(crate) fn from_receipt(
         receipt: &ProgrammeMeasurementReceipt,
     ) -> Result<Self, NoneDrcOwnerError> {
@@ -109,7 +109,9 @@ impl NoneDrcMeasurementBinding {
             attempt: receipt.attempt(),
             input_sha256: *receipt.input_sha256(),
             config_sha256: *receipt.config_sha256(),
-            meter_terminal_sha256: *receipt.meter_terminal_sha256(),
+            origin: crate::programme_metadata::ProgrammeMetadataOrigin::Measured {
+                terminal_meter_sha256: *receipt.meter_terminal_sha256(),
+            },
             programme_dialnorm,
             prepared_job_input_identity: None,
         })
@@ -157,8 +159,8 @@ impl NoneDrcMeasurementBinding {
     }
 
     #[allow(dead_code)] // Retained for the future GTC receipt join.
-    pub const fn meter_terminal_sha256(&self) -> &[u8; 32] {
-        &self.meter_terminal_sha256
+    pub const fn meter_terminal_sha256(&self) -> Option<&[u8; 32]> {
+        self.origin.meter_terminal_sha256()
     }
 
     pub const fn programme_dialnorm(&self) -> u8 {
@@ -446,17 +448,38 @@ impl<'a> NoneDrcSourcePlanes<'a> {
     }
 }
 
-/// Selected standalone DRC owner initialized after meter finalization.
+/// Selected standalone DRC owner initialized with the programme's dialnorm and DRC settings.
 ///
-/// It owns the local DRC leaf states and immutable measurement binding. It
+/// It owns the local DRC leaf states and immutable programme binding. It
 /// carries no ordinary history and has no local commit or restart authority.
 #[derive(Debug, PartialEq)]
 pub struct NoneDrcOwnerRoot {
-    measurement: Option<NoneDrcMeasurementBinding>,
+    measurement: Option<DrcProgrammeBinding>,
     state: NoneDrcOwnerState,
 }
 
 impl NoneDrcOwnerRoot {
+    /// Freezes the explicit dialnorm and line/RF settings of one validated live epoch.
+    pub(crate) fn from_declared_metadata(
+        declared: &crate::programme_metadata::DeclaredProgrammeMetadata,
+    ) -> Self {
+        let identity = declared.identity();
+        let programme_dialnorm = declared.dialnorm().code();
+        let binding = DrcProgrammeBinding {
+            programme_id: declared.programme().clone(),
+            attempt: declared.attempt(),
+            input_sha256: identity.resource().input_sha256(),
+            config_sha256: identity.normalized_configuration().config_sha256(),
+            origin: declared.origin(),
+            programme_dialnorm,
+            prepared_job_input_identity: Some(Arc::clone(identity)),
+        };
+        Self {
+            measurement: Some(binding),
+            state: NoneDrcOwnerState::cold(Some(programme_dialnorm)),
+        }
+        .with_profiles(declared.drc_profiles())
+    }
     /// Creates the complete selected DRC root before programme measurement is finalized.
     #[allow(dead_code)] // Installed by the future MeasurementTransaction parent root.
     pub(crate) fn cold_before_meter_finalize() -> Self {
@@ -469,7 +492,7 @@ impl NoneDrcOwnerRoot {
     pub fn cold_after_meter_finalize(
         receipt: &ProgrammeMeasurementReceipt,
     ) -> Result<Self, NoneDrcOwnerError> {
-        let measurement = NoneDrcMeasurementBinding::from_receipt(receipt)?;
+        let measurement = DrcProgrammeBinding::from_receipt(receipt)?;
         let state = NoneDrcOwnerState::cold(Some(measurement.programme_dialnorm()));
         Ok(Self {
             measurement: Some(measurement),
@@ -483,7 +506,7 @@ impl NoneDrcOwnerRoot {
         receipt: &ProgrammeMeasurementReceipt,
         prepared_job_input_identity: Arc<PreparedJobInputIdentity>,
     ) -> Result<Self, NoneDrcOwnerError> {
-        let measurement = NoneDrcMeasurementBinding::from_receipt_for_prepared_input(
+        let measurement = DrcProgrammeBinding::from_receipt_for_prepared_input(
             receipt,
             prepared_job_input_identity,
         )?;
@@ -553,7 +576,7 @@ impl NoneDrcOwnerRoot {
         match (
             self.measurement
                 .as_ref()
-                .and_then(NoneDrcMeasurementBinding::prepared_job_input_identity),
+                .and_then(DrcProgrammeBinding::prepared_job_input_identity),
             shared_analysis.identity().prepared_job_input_identity(),
         ) {
             (None, None) => true,
@@ -562,7 +585,7 @@ impl NoneDrcOwnerRoot {
         }
     }
 
-    pub(crate) const fn measurement(&self) -> Option<&NoneDrcMeasurementBinding> {
+    pub(crate) const fn measurement(&self) -> Option<&DrcProgrammeBinding> {
         self.measurement.as_ref()
     }
 
@@ -716,7 +739,7 @@ impl NoneDrcOwnerReplacementCandidate {
 #[must_use]
 #[derive(Debug, PartialEq)]
 pub(crate) struct NoneDrcF06ndStageProposal {
-    measurement: NoneDrcMeasurementBinding,
+    measurement: DrcProgrammeBinding,
     shared_analysis_identity: SharedAnalysisIdentity,
     callback_identity: CallbackLineageIdentity,
     callback_transition: NoneDrcCallbackTransition,
@@ -793,7 +816,7 @@ impl NoneDrcF06ndStageProposal {
 #[must_use]
 #[derive(Debug, PartialEq)]
 pub struct NoneDrcOwnerAfterProposal {
-    measurement: NoneDrcMeasurementBinding,
+    measurement: DrcProgrammeBinding,
     shared_analysis_identity: SharedAnalysisIdentity,
     callback_identity: CallbackLineageIdentity,
     source_index: CodecSourceIndex,
@@ -826,13 +849,17 @@ impl NoneDrcOwnerAfterProposal {
         self.source_index
     }
 
-    /// Returns the exact input-admission capability retained by the meter-finalized DRC owner.
+    /// Returns the exact input-admission capability retained by this DRC owner.
     pub fn prepared_job_input_identity(&self) -> Option<&Arc<PreparedJobInputIdentity>> {
         self.measurement.prepared_job_input_identity()
     }
 
-    pub const fn meter_terminal_sha256(&self) -> &[u8; 32] {
+    pub const fn meter_terminal_sha256(&self) -> Option<&[u8; 32]> {
         self.measurement.meter_terminal_sha256()
+    }
+
+    pub const fn metadata_origin(&self) -> crate::programme_metadata::ProgrammeMetadataOrigin {
+        self.measurement.origin
     }
 
     pub const fn frame_output(&self) -> &crate::drc::none_drc_frame::NoneDrcFrameOutput {
@@ -1157,7 +1184,7 @@ mod tests {
         assert_eq!(measurement.attempt(), receipt.attempt());
         assert_eq!(
             measurement.meter_terminal_sha256(),
-            receipt.meter_terminal_sha256()
+            Some(receipt.meter_terminal_sha256())
         );
         assert_eq!(
             root.state().programme_dialnorm(),

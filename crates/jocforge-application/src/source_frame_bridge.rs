@@ -807,10 +807,9 @@ fn validate_metadata_source_lineage(
         || !Arc::ptr_eq(analysis_prepared_identity, identity)
         || metadata_id1.programme_id() != programme
         || metadata_id1.attempt() != source_key.attempt_id()
-        || metadata_id1.measurement_input_sha256() != &identity.resource().input_sha256()
-        || metadata_id1.measurement_config_sha256()
-            != &identity.normalized_configuration().config_sha256()
-        || metadata_id1.meter_terminal_sha256() != drc_after.meter_terminal_sha256()
+        || metadata_id1.source_identity_sha256() != identity.resource().input_sha256()
+        || metadata_id1.config_sha256() != identity.normalized_configuration().config_sha256()
+        || metadata_id1.origin() != drc_after.metadata_origin()
     {
         return Err(SourceFrameBridgeError::MetadataSourceLineageMismatch);
     }

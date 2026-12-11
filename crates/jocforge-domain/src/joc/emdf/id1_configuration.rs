@@ -6,6 +6,7 @@ use crate::{
         measurement_receipt::ProgrammeMeasurementReceipt, measurement_selection::Id1PreferredValue,
     },
     numeric::{FiniteF32, r32_add, trunc_f32_to_i32},
+    programme_metadata::{DeclaredProgrammeMetadata, ProgrammeMetadataOrigin},
     transaction::{AttemptId, ProgrammeId},
 };
 use serde_json::Value;
@@ -20,6 +21,64 @@ const TRUE_PEAK_MAX: i32 = 23;
 pub enum Id1ConfigurationError {
     NonfiniteMeasurement,
     Numeric,
+}
+
+/// ID1 fields and their origin retained for all access units of a programme.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Id1ProgrammeConfiguration {
+    Measured(Id1MeasurementConfiguration),
+    Declared(DeclaredProgrammeMetadata),
+}
+
+impl From<Id1MeasurementConfiguration> for Id1ProgrammeConfiguration {
+    fn from(measured: Id1MeasurementConfiguration) -> Self {
+        Self::Measured(measured)
+    }
+}
+
+impl Id1ProgrammeConfiguration {
+    pub fn programme_id(&self) -> &ProgrammeId {
+        match self {
+            Self::Measured(value) => value.programme_id(),
+            Self::Declared(value) => value.programme(),
+        }
+    }
+    pub const fn attempt(&self) -> AttemptId {
+        match self {
+            Self::Measured(value) => value.attempt(),
+            Self::Declared(value) => value.attempt(),
+        }
+    }
+    pub fn json_values(&self) -> Vec<Value> {
+        match self {
+            Self::Measured(value) => value.json_values(),
+            Self::Declared(_) => {
+                // A fixed BSI dialnorm supplies no programme loudness or true-peak estimate.
+                const NO_MEASUREMENT: [i64; 9] = [-2, 0, 0, 0, -512, -512, -512, -512, -512];
+                NO_MEASUREMENT.into_iter().map(Value::from).collect()
+            }
+        }
+    }
+    pub const fn origin(&self) -> ProgrammeMetadataOrigin {
+        match self {
+            Self::Measured(value) => ProgrammeMetadataOrigin::Measured {
+                terminal_meter_sha256: *value.meter_terminal_sha256(),
+            },
+            Self::Declared(value) => value.origin(),
+        }
+    }
+    pub fn source_identity_sha256(&self) -> [u8; 32] {
+        match self {
+            Self::Measured(value) => *value.measurement_input_sha256(),
+            Self::Declared(value) => value.identity().resource().input_sha256(),
+        }
+    }
+    pub fn config_sha256(&self) -> [u8; 32] {
+        match self {
+            Self::Measured(value) => *value.measurement_config_sha256(),
+            Self::Declared(value) => value.identity().normalized_configuration().config_sha256(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

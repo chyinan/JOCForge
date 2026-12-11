@@ -1457,14 +1457,17 @@ fn typed_metadata_programme_reuses_one_public_kind_configuration_until_eof() {
             .unwrap();
         assert_eq!(
             proposal.after_owner.id1_configuration,
-            programme_configuration
+            programme_configuration.clone().into()
         );
         owner = proposal.into_after_owner();
-        assert_eq!(owner.id1_configuration, programme_configuration);
+        assert_eq!(
+            owner.id1_configuration,
+            programme_configuration.clone().into()
+        );
     }
 
     let eof = owner.prepare_eof(5).unwrap();
-    assert_eq!(owner.id1_configuration, programme_configuration);
+    assert_eq!(owner.id1_configuration, programme_configuration.into());
     assert_eq!(eof.as_json()["timer_advance_count"], 0);
     assert_eq!(eof.as_json()["push_count"], 0);
 }
