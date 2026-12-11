@@ -8,6 +8,7 @@
 - 在 Windows 的 Ryzen 7 9800X3D 上，9.1.6 → idx3 的 300 秒节目产出 9,376 个 AU，含并发负载的连续供给实测为 2.43 倍实时，进程峰值工作集 28.32 MiB。不同布局、排程、运行负载、首包时间和复测方式见[实时性能报告](../../implementation/pcm-stream-performance.md)。
 - 8,193 帧合成六声道 PCM 经实时 CLI 产生 6 个 idx3 AU。MediaInfo 26.05 在两次作业的每个 AU 读到申报的 dialnorm 23 或 29，ID1 均为两个零字节。line/RF 由 film_light/music_standard 切换为 none/none 后，ID2 从 0594C0 变为 059000。相同 PCM 编成 idx1、idx2、idx4 后，OpenJOC 0.21.1 或 MediaInfo 识别了各自的 I0+D0 布局。原始合成输入和这些候选存放在开发机验证目录 `E:/CodexStaging/jocforge-pcm-build/declared-epoch-hyt134ry`。
 - 同源 7.1.4 → idx3、1,024 kbps、dialnorm −24、两路 DRC 均为 none 的 C、Rust 与 CLI 输出均为 6 AU、24,576 字节，SHA-256 为 `92e2c655c39126fbb7e94bafa735ddc2a12a97e84e22d34220892c09b5c87e89`。C 平面输入也参与逐字节对照。
+- 在同一台 Windows 主机上，将 9.1.6 PCM24 测试音重复至 60 秒，走离线预扫并输出 idx4、1,664 kbps。两遍编码及文件发布耗时 17.11 秒，进程峰值工作集 31.74 MiB。输出含 1,876 个 I0+D0，合计 12,486,656 字节，3,752 个子流帧的 CRC 余数均为零。输出 SHA-256 为 `d7507597463d5768c4072aa64b3e5855c83d5a309867a1753a1100074efbed41`。内存数值对应此次 60 秒作业。文件发布仍按 AU 保留账本。命令、二进制摘要和 20 毫秒采样记录的统计见开发机 `E:/CodexStaging/fixed-pcm-minute-e20f80bi/measurement.json`。
 
 ## 剩余验证
 
