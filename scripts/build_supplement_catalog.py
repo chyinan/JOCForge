@@ -234,11 +234,12 @@ def main() -> int:
 
     if not SUPPLEMENT_ROOT.is_dir():
         raise SystemExit(f"supplement directory not found: {SUPPLEMENT_ROOT}")
-    package_dirs = sorted(
+    package_dirs = [
         path
         for path in SUPPLEMENT_ROOT.iterdir()
         if path.is_dir() and path.name not in EXCLUDED_SUPPLEMENT_DIR_NAMES
-    )
+    ]
+    package_dirs.sort(key=lambda path: (path.name.casefold(), path.name))
     records = [package_record(path) for path in package_dirs]
     expected_catalog = render_catalog(records)
     if args.check:
