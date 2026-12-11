@@ -2,6 +2,14 @@
 
 状态：ARCHITECTURE_REVIEW=APPROVED；REPOSITORY_IMPLEMENTATION_READY=YES_FOR_SELECTED_PROFILE。
 
+## 固定声道 PCM 输入
+
+WAV、raw PCM 和宿主传入的声道数据先按扬声器角色建立场景，再进入既有码流配置和输出准入流程。文件资源和实时会话分别持有自己的输入身份。布局、顺序、LFE 路由、短尾处理和验收条件见[固定声道 PCM 净室规范](fixed-speaker-pcm.md)。每个入口的可用范围由对应的端到端验证记录给出。
+
+现有 ADM 路径由 `jocforge_application::encode` 核对 prepared input、profile、attempt 与 staging owner，返回已准入的计划。执行计划由 `jocforge-pipeline` 负责。新增 PCM 入口按自己的来源建立身份，然后复用相应的编码与发布 owner。
+
+## 早期 ADM 与编码器架构记录
+
 本仓库正在独立物化批准设计。`jocforge-application::encode` 仍返回 BackendUnavailable；CLI 另有 selected full-file pipeline，可读取 ADM BWF 并为六档显式码率生成 elementary EC-3 输出。新增 `encode --job-xml` 接受严格的 ADM BWF / EC-3 子集，输入 XML 可用 `adm` 或 `atmos_mezz` 分支并保留分支身份；`--preflight-only` 在 PreparedJobInput admission 后停止，不启动 Meter 或输出。MP4/DASH 与未闭合选项显式拒绝。CLI 输出、XML parser acceptance 和选项的音频效果是不同证据层级；DEE parity、独立实现验证和 W04 产品验收仍未完成。帮助和版本输出保留。
 
 采用五个小 crate：domain、application、io、CLI 和 validation。生产入口仅依赖 application，再依赖 domain。io 和 validation 目前是空壳；io 不能反向驱动 domain。未来 CLI 负责 gather/process/persist，application 保持纯协调，通过类型化输入和 staged result 连接 domain。
