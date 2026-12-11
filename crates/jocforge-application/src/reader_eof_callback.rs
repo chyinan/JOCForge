@@ -280,11 +280,81 @@ fn stage_reader_eof_normal_callback_with_controls<C: ReaderEofNormalControls>(
     {
         return Err(ReaderEofCallbackError::ControlMismatch);
     }
-    if physical_pcm_rows.len() != controls.physical_rows()
+    if controls.control_words().len() != controls.physical_rows() * 13 {
+        return Err(ReaderEofCallbackError::PcmShape);
+    }
+    let rows =
+        u16::try_from(controls.physical_rows()).map_err(|_| ReaderEofCallbackError::PcmShape)?;
+    let snapshot = ControlSnapshot::new(rows, 13, controls.control_words().to_vec())
+        .map_err(ReaderEofCallbackError::ReaderEof)?;
+    stage_normal_pcm(
+        before,
+        clock,
+        physical_pcm_rows,
+        snapshot,
+        parent_transaction_id,
+    )
+}
+
+/// Binds the accepted PCM extent and actual physical speaker order to a ReaderEof transition.
+pub fn stage_reader_eof_fixed_pcm_callback(
+    before: &ReaderEofMachine,
+    scene: &jocforge_domain::frontend::channel_scene::ChannelScene,
+    callback: FrontendCallbackIndex,
+    samples: u32,
+    physical_pcm_rows: &[Vec<u32>],
+    parent_transaction_id: CallbackTransactionId,
+) -> Result<ReaderEofReplacementCandidate, ReaderEofCallbackError> {
+    let frames = ReaderEofActualSampleCount::new(samples)?;
+    let first = u64::from(callback.value()) * u64::from(SELECTED_FRAME_SAMPLES);
+    let committed = before.committed();
+    if committed.source_cursor_samples() != first
+        || committed.callback_index() != callback
+        || committed.normal_callbacks().value() != u64::from(callback.value())
+    {
+        return Err(ReaderEofCallbackError::CallbackOrder);
+    }
+    let clock = ReaderEofNormalCallbackClock::new(
+        callback,
+        AdmSampleIndex::new(first),
+        frames,
+        ReaderEofPaddingSampleCount::new(SELECTED_FRAME_SAMPLES - samples)?,
+        NormalCallbackCount::new(u64::from(callback.value()) + 1),
+    )?;
+    // ASCII speaker labels are unambiguous in a little-endian word (FL/FR/FC/...).
+    let roles = scene
+        .order()
+        .iter()
+        .map(|role| {
+            let label = role.label().as_bytes();
+            let mut word = [0; 4];
+            word[..label.len()].copy_from_slice(label);
+            u32::from_le_bytes(word)
+        })
+        .collect();
+    let rows = u16::try_from(scene.order().len()).map_err(|_| ReaderEofCallbackError::PcmShape)?;
+    let snapshot =
+        ControlSnapshot::new(rows, 1, roles).map_err(ReaderEofCallbackError::ReaderEof)?;
+    stage_normal_pcm(
+        before,
+        clock,
+        physical_pcm_rows,
+        snapshot,
+        parent_transaction_id,
+    )
+}
+
+fn stage_normal_pcm(
+    before: &ReaderEofMachine,
+    clock: ReaderEofNormalCallbackClock,
+    physical_pcm_rows: &[Vec<u32>],
+    controls: ControlSnapshot,
+    parent_transaction_id: CallbackTransactionId,
+) -> Result<ReaderEofReplacementCandidate, ReaderEofCallbackError> {
+    if physical_pcm_rows.len() != usize::from(controls.physical_rows())
         || physical_pcm_rows
             .iter()
             .any(|row| row.len() != SELECTED_FRAME_SAMPLES as usize)
-        || controls.control_words().len() != controls.physical_rows() * 13
     {
         return Err(ReaderEofCallbackError::PcmShape);
     }
@@ -312,8 +382,7 @@ fn stage_reader_eof_normal_callback_with_controls<C: ReaderEofNormalControls>(
         .value()
         .checked_add(1)
         .ok_or(ReaderEofCallbackError::CallbackOrder)?;
-    let physical_rows =
-        u16::try_from(controls.physical_rows()).map_err(|_| ReaderEofCallbackError::PcmShape)?;
+    let physical_rows = controls.physical_rows();
     let host = HostPcmFrame::new(
         physical_rows,
         physical_pcm_rows
@@ -322,8 +391,6 @@ fn stage_reader_eof_normal_callback_with_controls<C: ReaderEofNormalControls>(
             .collect(),
     )
     .map_err(ReaderEofCallbackError::ReaderEof)?;
-    let controls = ControlSnapshot::new(physical_rows, 13, controls.control_words().to_vec())
-        .map_err(ReaderEofCallbackError::ReaderEof)?;
     let after = ReaderEofState::from_parts(
         FrontendCallbackIndex::new(next_callback),
         cursor_after,

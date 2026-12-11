@@ -6,7 +6,7 @@ use super::{
     metadata_owner::MetadataBodies,
 };
 use crate::{
-    frontend::job_configuration::SelectedJobConfiguration,
+    frontend::job_configuration::{SelectedDrcProfile, SelectedJobConfiguration},
     joc::id14_body::{Id14BodyProposal, Id14ProducerProvenance},
     joc::oamd::reader_target::ReaderTargetUpdateReceipt,
     spatial::{
@@ -175,6 +175,24 @@ pub fn assemble_metadata_bodies(
     reader_receipt: &ReaderTargetUpdateReceipt,
     id14: Id14BodyProposal,
 ) -> Result<MetadataBodiesProposal, MetadataBodiesError> {
+    assemble_metadata_bodies_for_drc(
+        [
+            configuration.line_drc_profile(),
+            configuration.rf_drc_profile(),
+        ],
+        projection,
+        reader_receipt,
+        id14,
+    )
+}
+
+/// Joins same-generation spatial metadata with the programme's line and RF DRC selections.
+pub fn assemble_metadata_bodies_for_drc(
+    profiles: [SelectedDrcProfile; 2],
+    projection: &SelectedJocQmfProjection,
+    reader_receipt: &ReaderTargetUpdateReceipt,
+    id14: Id14BodyProposal,
+) -> Result<MetadataBodiesProposal, MetadataBodiesError> {
     let source_index = projection.source_index();
     let expected_dispatch = source_index
         .dispatch()
@@ -226,13 +244,9 @@ pub fn assemble_metadata_bodies(
         return Err(MetadataBodiesError::Id11Body);
     }
     let id11 = reader_receipt.id11_metadata_body(source_index);
-    let id2 = build_id2_body(
-        configuration.line_drc_profile().xml_value(),
-        configuration.rf_drc_profile().xml_value(),
-        id11_bytes,
-    )
-    .map_err(MetadataBodiesError::Id2)?
-    .into_metadata_body(source_index);
+    let id2 = build_id2_body(profiles[0].xml_value(), profiles[1].xml_value(), id11_bytes)
+        .map_err(MetadataBodiesError::Id2)?
+        .into_metadata_body(source_index);
     Ok(MetadataBodiesProposal {
         lineage: MetadataBodiesLineage {
             programme_id: projection.programme_id().clone(),

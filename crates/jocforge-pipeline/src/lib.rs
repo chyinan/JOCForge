@@ -9,6 +9,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod cmaf;
+pub mod channel_meter;
 pub mod encode_request;
 pub mod independent_meter_callback;
 pub(crate) mod loudness_cache;
@@ -16,6 +17,8 @@ pub mod meter_callback_stage;
 pub mod meter_prepass;
 pub mod meter_source_bridge;
 pub mod output_publication;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pcm_encode;
 pub(crate) mod programme_roots;
 pub(crate) mod progress;
 pub mod selected_meter_provider_identity;

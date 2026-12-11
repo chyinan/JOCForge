@@ -59,6 +59,7 @@ use std::sync::Arc;
 
 mod worker;
 
+pub mod channel_pcm_source;
 pub mod codec_source_bridge;
 pub mod drc_source_bridge;
 pub mod flat7x_pair_integrity;

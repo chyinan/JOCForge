@@ -2895,10 +2895,10 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-struct CliRunIdentity {
-    programme: ProgrammeId,
-    attempt: AttemptId,
-    staging_owner: OutputStagingOwnerId,
+pub(crate) struct CliRunIdentity {
+    pub(crate) programme: ProgrammeId,
+    pub(crate) attempt: AttemptId,
+    pub(crate) staging_owner: OutputStagingOwnerId,
 }
 
 /// Distinguishes concurrent requests inside one process or isolate.
@@ -2935,7 +2935,7 @@ fn run_process_id() -> u32 {
     0
 }
 
-fn fresh_run_identity() -> Result<CliRunIdentity, EncodeRequestError> {
+pub(crate) fn fresh_run_identity() -> Result<CliRunIdentity, EncodeRequestError> {
     let nonce = run_nonce()?;
     let attempt = u64::try_from(nonce).map_err(|_| EncodeRequestError::ProgrammeIdentity)?;
     let unique_label = format!("jocforge-cli-{}-{nonce}", run_process_id());

@@ -483,29 +483,55 @@ pub fn bind_flat7x_source_role_map(
     shared_analysis_identity: &SharedAnalysisIdentity,
 ) -> Result<Flat7xSourceRoleMapReceipt, SourceFrameBridgeError> {
     let prepared_identity = prepared.domain_identity_capability();
-    let source_key = shared_analysis_identity.source_stage_key();
-    if callback_lineage.programme_id() != prepared.programme_id()
-        || callback_lineage.attempt_id() != source_key.attempt_id()
-        || source_index != shared_analysis_identity.source_index()
-        || source_key.source_index() != source_index
-        || source_key.transaction_id() != source_transaction_id
-        || source_key
-            .prepared_job_input_identity()
-            .is_none_or(|identity| !Arc::ptr_eq(identity, &prepared_identity))
-    {
-        return Err(SourceFrameBridgeError::Flat7xSourceRoleMapLineageMismatch);
-    }
     let role_map = build_flat7x_provisional_source_role_map(prepared.graph().graph(), target)
         .map_err(SourceFrameBridgeError::Flat7xSourceRoleMap)?;
-    if usize::from(role_map.physical_row_count())
+    if callback_lineage.programme_id() != prepared.programme_id()
+        || usize::from(role_map.physical_row_count())
         != usize::from(prepared.configuration().wave().channels())
     {
         return Err(SourceFrameBridgeError::Flat7xSourceRoleMapLineageMismatch);
     }
 
+    bind_rendered_source_role_map(prepared_identity, target, callback_lineage, source_index, source_transaction_id, shared_analysis_identity, role_map)
+}
+
+/// Binds the seven rendered carrier lanes to the fixed scene and this source's analysis.
+pub fn bind_pcm_source_role_map(
+    input: &Arc<jocforge_domain::meter::prepared_job_identity::PreparedJobInputIdentity>,
+    target: Flat7xI0D0TargetPlan,
+    callback: &CallbackLineageIdentity,
+    transaction: &CallbackTransactionId,
+    shared: &SharedAnalysisIdentity,
+) -> Result<Flat7xSourceRoleMapReceipt, SourceFrameBridgeError> {
+    let scene = input.pcm_provenance().ok_or(SourceFrameBridgeError::Flat7xSourceRoleMapLineageMismatch)?.scene();
+    let map = jocforge_domain::profile::build_fixed_channel_source_role_map(scene, target)
+        .map_err(SourceFrameBridgeError::Flat7xSourceRoleMap)?;
+    bind_rendered_source_role_map(Arc::clone(input), target, callback, shared.source_index(), transaction, shared, map)
+}
+
+fn bind_rendered_source_role_map(
+    prepared_identity: Arc<jocforge_domain::meter::prepared_job_identity::PreparedJobInputIdentity>,
+    target: Flat7xI0D0TargetPlan,
+    callback_lineage: &CallbackLineageIdentity,
+    source_index: CodecSourceIndex,
+    source_transaction_id: &CallbackTransactionId,
+    shared_analysis_identity: &SharedAnalysisIdentity,
+    role_map: Flat7xProvisionalSourceRoleMap,
+) -> Result<Flat7xSourceRoleMapReceipt, SourceFrameBridgeError> {
+    let source_key = shared_analysis_identity.source_stage_key();
+    if callback_lineage.attempt_id() != source_key.attempt_id()
+        || source_for_callback(callback_lineage.callback_index()) != Some(source_index)
+        || source_index != shared_analysis_identity.source_index()
+        || source_key.source_index() != source_index
+        || source_key.transaction_id() != source_transaction_id
+        || source_key.prepared_job_input_identity()
+            .is_none_or(|identity| !Arc::ptr_eq(identity, &prepared_identity))
+    {
+        return Err(SourceFrameBridgeError::Flat7xSourceRoleMapLineageMismatch);
+    }
     Ok(Flat7xSourceRoleMapReceipt {
         prepared_identity,
-        programme_id: prepared.programme_id().clone(),
+        programme_id: callback_lineage.programme_id().clone(),
         attempt_id: source_key.attempt_id(),
         callback_index: callback_lineage.callback_index(),
         source_index,
@@ -594,23 +620,45 @@ pub fn prepare_source_frame_from_proposals<'a>(
     let shared_analysis = analysis_stage
         .shared_analysis()
         .ok_or(SourceFrameBridgeError::AnalysisSharedReceiptMissing)?;
-    validate_metadata_source_lineage(prepared, shared_analysis, drc_after, metadata)?;
-
     let bsi = bind_selected_codec_bsi_source(prepared, shared_analysis, drc_after)
         .map_err(SourceFrameBridgeError::CodecSource)?;
-    let prepared_identity = prepared.domain_identity_capability();
-    let emdf = emdf_frame_input_for_source(
-        metadata.parsed_container(),
-        shared_analysis,
+    prepare_frame_for_source(
         prepared.programme_id(),
-        &prepared_identity,
+        &prepared.domain_identity_capability(),
+        prepared.configuration().selected_profile().codec_rate(),
+        analysis_stage,
+        drc_after,
+        metadata,
+        &bsi,
+        bap_parameters,
     )
-    .map_err(SourceFrameBridgeError::PublishedEmdf)?;
+}
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Every staged owner and its programme identity cross the same F12 boundary"
+)]
+pub(crate) fn prepare_frame_for_source<'a>(
+    programme: &ProgrammeId,
+    identity: &Arc<jocforge_domain::meter::prepared_job_identity::PreparedJobInputIdentity>,
+    codec_rate: jocforge_domain::profile::CodecRateProfile,
+    analysis_stage: &'a mut AnalysisNumericPlanStage,
+    drc_after: &NoneDrcOwnerAfterProposal,
+    metadata: &'a MetadataSourceProposal,
+    bsi: &jocforge_domain::codec::selected_frame_trial::SelectedBsiInput,
+    bap_parameters: Arc<BapParameters>,
+) -> Result<SelectedSourceFrameCandidate<'a>, SourceFrameBridgeError> {
+    let shared = analysis_stage
+        .shared_analysis()
+        .ok_or(SourceFrameBridgeError::AnalysisSharedReceiptMissing)?;
+    validate_metadata_source_lineage(programme, identity, shared, drc_after, metadata)?;
+    let emdf =
+        emdf_frame_input_for_source(metadata.parsed_container(), shared, programme, identity)
+            .map_err(SourceFrameBridgeError::PublishedEmdf)?;
     let candidate = prepare_selected_source_frame_candidate(
         analysis_stage,
-        prepared.configuration().selected_profile().codec_rate(),
-        &bsi,
+        codec_rate,
+        bsi,
         &emdf,
         bap_parameters,
     )
@@ -717,7 +765,8 @@ pub fn stage_codec_owner_after_flat7x_pair(
 }
 
 fn validate_metadata_source_lineage(
-    prepared: &PreparedJobInput,
+    programme: &ProgrammeId,
+    identity: &Arc<jocforge_domain::meter::prepared_job_identity::PreparedJobInputIdentity>,
     shared_analysis: &SharedAnalysisReceipt,
     drc_after: &NoneDrcOwnerAfterProposal,
     metadata: &MetadataSourceProposal,
@@ -736,7 +785,6 @@ fn validate_metadata_source_lineage(
         PublicationDisposition::Published(consumption) => Some(consumption.au),
     };
     let metadata_callback = metadata_receipt.transaction_id();
-    let prepared_identity = prepared.domain_identity_capability();
     let metadata_id1 = metadata.id1_configuration();
     let Some(drc_prepared_identity) = drc_after.prepared_job_input_identity() else {
         return Err(SourceFrameBridgeError::MetadataSourceLineageMismatch);
@@ -745,8 +793,8 @@ fn validate_metadata_source_lineage(
         return Err(SourceFrameBridgeError::MetadataSourceLineageMismatch);
     };
 
-    if metadata_receipt.programme_id() != prepared.programme_id()
-        || metadata_callback.programme_id() != prepared.programme_id()
+    if metadata_receipt.programme_id() != programme
+        || metadata_callback.programme_id() != programme
         || metadata_receipt.attempt() != source_key.attempt_id()
         || metadata_callback.attempt_id() != source_key.attempt_id()
         || metadata_callback != drc_after.callback_identity()
@@ -755,17 +803,13 @@ fn validate_metadata_source_lineage(
         || metadata_receipt.dispatch() != expected_dispatch
         || metadata_receipt.au_index() != expected_au
         || metadata_receipt.consumer_transaction_id() != Some(source_key.transaction_id())
-        || !Arc::ptr_eq(drc_prepared_identity, &prepared_identity)
-        || !Arc::ptr_eq(analysis_prepared_identity, &prepared_identity)
-        || metadata_id1.programme_id() != prepared.programme_id()
+        || !Arc::ptr_eq(drc_prepared_identity, identity)
+        || !Arc::ptr_eq(analysis_prepared_identity, identity)
+        || metadata_id1.programme_id() != programme
         || metadata_id1.attempt() != source_key.attempt_id()
-        || metadata_id1.measurement_input_sha256()
-            != &prepared.domain_identity().resource().input_sha256()
+        || metadata_id1.measurement_input_sha256() != &identity.resource().input_sha256()
         || metadata_id1.measurement_config_sha256()
-            != &prepared
-                .domain_identity()
-                .normalized_configuration()
-                .config_sha256()
+            != &identity.normalized_configuration().config_sha256()
         || metadata_id1.meter_terminal_sha256() != drc_after.meter_terminal_sha256()
     {
         return Err(SourceFrameBridgeError::MetadataSourceLineageMismatch);

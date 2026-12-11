@@ -106,7 +106,12 @@ pub fn bind_selected_codec_bsi_source(
     shared_analysis: &SharedAnalysisReceipt,
     drc_after: &NoneDrcOwnerAfterProposal,
 ) -> Result<SelectedBsiInput, CodecSourceBridgeError> {
-    validate_source_identity(prepared, shared_analysis, drc_after)?;
+    validate_source_identity(
+        prepared.programme_id(),
+        &prepared.domain_identity_capability(),
+        shared_analysis,
+        drc_after,
+    )?;
     let (mixing, information) = selected_bsi_profile_inputs(prepared)?;
     let drc_fields = bind_selected_bsi_drc_fields(shared_analysis, drc_after)
         .map_err(CodecSourceBridgeError::DrcFields)?;
@@ -129,10 +134,24 @@ pub fn bind_flat7x_d0_bsi_source_inputs(
     if !target.is_supported() {
         return Err(CodecSourceBridgeError::UnsupportedFlat7xTarget);
     }
-    validate_source_identity(prepared, shared_analysis, drc_after)?;
+    validate_source_identity(
+        prepared.programme_id(),
+        &prepared.domain_identity_capability(),
+        shared_analysis,
+        drc_after,
+    )?;
+    let (mixing, _) = selected_bsi_profile_inputs(prepared)?;
+    flat7x_bsi_for_source(shared_analysis, drc_after, target, mixing)
+}
+
+pub(crate) fn flat7x_bsi_for_source(
+    shared_analysis: &SharedAnalysisReceipt,
+    drc_after: &NoneDrcOwnerAfterProposal,
+    target: Flat7xI0D0TargetPlan,
+    mixing: SelectedBsiMixingInput,
+) -> Result<Flat7xD0BsiSourceInputs, CodecSourceBridgeError> {
     let drc_fields = bind_selected_bsi_drc_fields(shared_analysis, drc_after)
         .map_err(CodecSourceBridgeError::DrcFields)?;
-    let (mixing, _) = selected_bsi_profile_inputs(prepared)?;
     Ok(Flat7xD0BsiSourceInputs {
         source_identity: shared_analysis.identity().clone(),
         dialnorm: drc_fields.dialnorm(),
@@ -153,22 +172,22 @@ fn map_flat7x_d0_mixing_values(values: SelectedBsiMixingInput) -> Flat7xD0Mixing
     }
 }
 
-fn validate_source_identity(
-    prepared: &PreparedJobInput,
+pub(crate) fn validate_source_identity(
+    programme: &ProgrammeId,
+    identity: &Arc<PreparedJobInputIdentity>,
     shared_analysis: &SharedAnalysisReceipt,
     drc_after: &NoneDrcOwnerAfterProposal,
 ) -> Result<(), CodecSourceBridgeError> {
-    let prepared_identity = prepared.domain_identity_capability();
     let source_identity = shared_analysis.identity();
     if drc_after.shared_analysis_identity() != source_identity {
         return Err(CodecSourceBridgeError::SourceIdentityMismatch);
     }
     let source_stage_key = source_identity.source_stage_key();
     SourceIdentityContext {
-        prepared_input_identity: &prepared_identity,
+        prepared_input_identity: identity,
         shared_prepared_input_identity: source_identity.prepared_job_input_identity(),
         drc_prepared_input_identity: drc_after.prepared_job_input_identity(),
-        prepared_programme_id: prepared.programme_id(),
+        prepared_programme_id: programme,
         drc_programme_id: drc_after.programme_id(),
         callback_identity: drc_after.callback_identity(),
         drc_attempt: drc_after.attempt(),
