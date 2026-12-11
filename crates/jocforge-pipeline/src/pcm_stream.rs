@@ -113,7 +113,30 @@ pub struct PcmEncoderSession {
 }
 
 impl PcmEncoderSession {
+    /// Opens a live encoder for a stable native output layout.
     pub fn new(config: PcmStreamConfig) -> Result<Self, PcmStreamError> {
+        if config.joc_layout == JocReconstructionLayout::Flat7x {
+            return Err(PcmStreamError {
+                delivered_aus: 0,
+                message: "idx1 requires explicit Flat7x opt-in with new_experimental_flat7x".into(),
+            });
+        }
+        Self::open_initial(config)
+    }
+
+    /// Opens the experimental idx1 Flat 7.1 pair with deployed-compatible EMDF signalling.
+    pub fn new_experimental_flat7x(config: PcmStreamConfig) -> Result<Self, PcmStreamError> {
+        if config.joc_layout != JocReconstructionLayout::Flat7x {
+            return Err(PcmStreamError {
+                delivered_aus: 0,
+                message: "experimental Flat7x admission requires the idx1 reconstruction layout"
+                    .into(),
+            });
+        }
+        Self::open_initial(config)
+    }
+
+    fn open_initial(config: PcmStreamConfig) -> Result<Self, PcmStreamError> {
         Self::open(config, 0, 0).map_err(|message| PcmStreamError {
             delivered_aus: 0,
             message,
