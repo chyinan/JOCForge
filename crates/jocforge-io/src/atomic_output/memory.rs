@@ -72,7 +72,7 @@ impl MemoryOutputStaging {
                     OutputIoFailure::SessionFinalized,
                 ));
             }
-            SessionState::ExposureUncertain | SessionState::Open => {}
+            SessionState::ExposureUncertain(_) | SessionState::Open => {}
         }
         let result = self.append_inner(proposal);
         if result.is_err() {
@@ -166,7 +166,7 @@ impl MemoryOutputStaging {
                     proposal.retire_staging_failure(),
                 ));
             }
-            SessionState::ExposureUncertain => {
+            SessionState::ExposureUncertain(_) => {
                 return Err(super::Flat7xAtomicAppendFailure::ExposureUncertain(
                     proposal.retire_staging_failure(),
                 ));
@@ -214,7 +214,7 @@ impl MemoryOutputStaging {
                     OutputIoFailure::SessionFinalized,
                 ));
             }
-            SessionState::ExposureUncertain | SessionState::Open => {}
+            SessionState::ExposureUncertain(_) | SessionState::Open => {}
         }
         if proposal.attempt_id() != self.attempt_id
             || proposal.staging_name() != self.staging_name
@@ -277,7 +277,7 @@ impl MemoryOutputStaging {
     }
 
     pub fn is_exposure_uncertain(&self) -> bool {
-        matches!(self.state, SessionState::ExposureUncertain)
+        matches!(self.state, SessionState::ExposureUncertain(_))
     }
 
     /// The first failure this attempt saw, for browser-side diagnosis.
