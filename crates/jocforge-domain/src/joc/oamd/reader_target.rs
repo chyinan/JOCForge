@@ -2,6 +2,8 @@
 //! F05R56 reader/target transition boundary. The parent spatial_control transaction owns commit.
 
 mod exact_trigonometry;
+mod fixed_channel_targets;
+pub(crate) use fixed_channel_targets::stage_fixed_channel_targets;
 mod reader_records;
 mod target_panner;
 #[cfg(test)]
@@ -9,6 +11,7 @@ mod tests;
 mod type11;
 
 use crate::{
+    frontend::channel_scene::ChannelScene,
     frontend::job_configuration::MainTargetTrim,
     joc::emdf::metadata_owner::MetadataPayloadBody,
     source_axis::{SelectedSourceRowDimensions, SelectedSourceRowShapeError, SourceAxisBinding},
@@ -418,12 +421,27 @@ pub(crate) fn stage_reader_target_for_pass(
     input: &ReaderTargetCallbackInputs<'_>,
     pass: ReaderTargetPass,
 ) -> Result<ReaderTargetStageProposal, ReaderTargetError> {
+    stage_reader_target_with_sources(committed, input, pass, ReaderSources::Adm)
+}
+
+#[derive(Clone, Copy)]
+enum ReaderSources<'a> {
+    Adm,
+    FixedChannels(&'a ChannelScene),
+}
+
+fn stage_reader_target_with_sources(
+    committed: &ReaderTargetState,
+    input: &ReaderTargetCallbackInputs<'_>,
+    pass: ReaderTargetPass,
+    sources: ReaderSources<'_>,
+) -> Result<ReaderTargetStageProposal, ReaderTargetError> {
     if committed.retired {
         return Err(ReaderTargetError::PipelineRetired);
     }
     validate_callback_order(committed, input)?;
     validate_selected_profile(input)?;
-    validate_callback_inputs(input)?;
+    validate_callback_inputs(input, sources)?;
 
     let marker_preview = preview_marker_and_history(committed, input)?;
     let mut staged = marker_preview.next_state;
@@ -643,6 +661,7 @@ fn validate_selected_profile(
 
 fn validate_callback_inputs(
     input: &ReaderTargetCallbackInputs<'_>,
+    sources: ReaderSources<'_>,
 ) -> Result<(), ReaderTargetError> {
     if input.transaction_id.programme_id() != &input.programme_id
         || input.transaction_id.attempt_id() != input.attempt_id
@@ -652,15 +671,23 @@ fn validate_callback_inputs(
     }
     let axis = &input.source_axis;
     let source_count = axis.source_count();
-    let source_count_u16 =
-        u16::try_from(source_count).map_err(|_| ReaderTargetError::SourceAxisMismatch)?;
-    match SelectedSourceRowDimensions::for_active_source_count(source_count_u16) {
-        Ok(_) => {}
-        Err(SelectedSourceRowShapeError::SourceAxisCapacityExceeded { .. }) => {
-            return Err(ReaderTargetError::SourceAxisCapacityExceeded);
-        }
-        Err(SelectedSourceRowShapeError::PhysicalRowCountOutsideSelectedProfile) => {
+    if let ReaderSources::FixedChannels(scene) = sources {
+        // A validated fixed scene provides exactly one LFE and one source per
+        // remaining physical channel. ADM has a separate prefix/regular axis.
+        if source_count + 1 != scene.channels().len() {
             return Err(ReaderTargetError::SourceAxisMismatch);
+        }
+    } else {
+        let source_count_u16 =
+            u16::try_from(source_count).map_err(|_| ReaderTargetError::SourceAxisMismatch)?;
+        match SelectedSourceRowDimensions::for_active_source_count(source_count_u16) {
+            Ok(_) => {}
+            Err(SelectedSourceRowShapeError::SourceAxisCapacityExceeded { .. }) => {
+                return Err(ReaderTargetError::SourceAxisCapacityExceeded);
+            }
+            Err(SelectedSourceRowShapeError::PhysicalRowCountOutsideSelectedProfile) => {
+                return Err(ReaderTargetError::SourceAxisMismatch);
+            }
         }
     }
     if axis.transaction_id() != &input.transaction_id
