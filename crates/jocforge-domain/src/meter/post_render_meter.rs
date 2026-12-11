@@ -150,10 +150,17 @@ impl PostRenderMeterState {
         source_samples: u64,
         k_matrix: &KMatrixProvider,
     ) -> Result<Self, PostRenderMeterError> {
-        let render_source_samples = RenderSourceSampleCount::try_new(source_samples)
-            .map_err(PostRenderMeterError::ObjectRenderer)?;
         let queue_source_samples = MeterSourceSampleCount::new(source_samples)
-            .map_err(PostRenderMeterError::SampleQueue)?;
+            .map_err(|_| PostRenderMeterError::ObjectRenderer(ObjectRendererError::InputError))?;
+        Self::cold_for_source(queue_source_samples, k_matrix)
+    }
+
+    pub(super) fn cold_for_source(
+        queue_source_samples: MeterSourceSampleCount,
+        k_matrix: &KMatrixProvider,
+    ) -> Result<Self, PostRenderMeterError> {
+        let render_source_samples = RenderSourceSampleCount::try_new(queue_source_samples.value())
+            .map_err(PostRenderMeterError::ObjectRenderer)?;
         Ok(Self {
             object_renderer: ObjectRendererState::cold(render_source_samples),
             shared_gain_delay: SharedGainDelayState::cold(),

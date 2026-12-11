@@ -1,6 +1,8 @@
 // pattern: Functional Core
 //! Joins one terminal Meter receipt to the exact prepared input before deriving F06/F13 candidates.
 
+pub use jocforge_domain::meter::channel_meter::{FixedLayoutMeasurement, FixedLayoutMeter};
+pub use jocforge_domain::meter::prepared_job_identity::PreparedJobInputIdentity;
 pub use jocforge_domain::meter::{
     measurement_dependents::MeasurementDependentOwnerInputs,
     measurement_receipt::ProgrammeMeasurementReceipt, standalone_root::StandaloneMeterRoot,

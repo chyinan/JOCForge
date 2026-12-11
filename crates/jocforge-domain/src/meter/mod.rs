@@ -2,6 +2,7 @@
 //! Meter-domain boundaries. The selected K-matrix provider is a bounded direct slice.
 
 mod a_weighted_loudness;
+pub mod channel_meter;
 pub mod dialnorm;
 mod dialogue_loudness;
 pub mod direct_provider_inventory;

@@ -88,21 +88,8 @@ impl MeterWindowClockState {
         if queue_receipt.skipped_samples().value() != skipped {
             return Err(MeterWindowClockError::ReceiptSpanMismatch);
         }
-        let pending_before_publish = if normal {
-            self.scheduler_pending
-                .value()
-                .checked_add(CALLBACK_SAMPLES_U64)
-                .ok_or(MeterWindowClockError::ArithmeticOverflow)?
-        } else {
-            self.scheduler_pending.value()
-        };
-        let available = CALLBACK_SAMPLES_U64 - skipped;
-        let valid = pending_before_publish.min(available);
-        let processed_end = self
-            .processed_samples
-            .value()
-            .checked_add(valid)
-            .ok_or(MeterWindowClockError::ArithmeticOverflow)?;
+        let (scheduled, processed_end) = self.source_samples.output_position(callback_index + 1);
+        let valid = processed_end - self.processed_samples.value();
         if queue_receipt.published_begin().value() != self.processed_samples.value()
             || queue_receipt.published_samples().value() != valid
             || queue_receipt.published_end().value() != processed_end
@@ -118,7 +105,7 @@ impl MeterWindowClockState {
             normal_callback_count: self.normal_callback_count,
             next_callback_index: MeterCallbackIndex::new(next_callback_index),
             startup_remaining: MeterSampleCount::new(self.startup_remaining.value() - skipped),
-            scheduler_pending: MeterSampleCount::new(pending_before_publish - valid),
+            scheduler_pending: MeterSampleCount::new(scheduled - processed_end),
             processed_samples: MeterSampleCount::new(processed_end),
         };
         next.validate()?;
@@ -157,10 +144,9 @@ impl MeterWindowClockState {
                 && self.scheduler_pending.value() == 0
                 && self.processed_samples.value()
                     == self
-                        .normal_callback_count
-                        .value()
-                        .checked_mul(CALLBACK_SAMPLES_U64)
-                        .ok_or(MeterWindowClockError::ArithmeticOverflow)?,
+                        .source_samples
+                        .output_position(self.total_callback_count()?)
+                        .1,
         )
     }
 
@@ -177,12 +163,8 @@ impl MeterWindowClockState {
         let elapsed_samples = callback_index
             .checked_mul(CALLBACK_SAMPLES_U64)
             .ok_or(MeterWindowClockError::ArithmeticOverflow)?;
-        let normal_callbacks_elapsed = callback_index.min(normal_callbacks);
-        let source_samples_enqueued = normal_callbacks_elapsed
-            .checked_mul(CALLBACK_SAMPLES_U64)
-            .ok_or(MeterWindowClockError::ArithmeticOverflow)?;
-        let available_samples = elapsed_samples.saturating_sub(STARTUP_SAMPLES);
-        let expected_processed = source_samples_enqueued.min(available_samples);
+        let (source_samples_enqueued, expected_processed) =
+            self.source_samples.output_position(callback_index);
         let expected_pending = source_samples_enqueued - expected_processed;
         let expected_startup = STARTUP_SAMPLES.saturating_sub(elapsed_samples);
         if self.normal_callback_count.value() != normal_callbacks

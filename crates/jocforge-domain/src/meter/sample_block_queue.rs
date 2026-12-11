@@ -57,21 +57,58 @@ clock_type!(MeterBlockIndex, u64);
 clock_type!(MeterBlockCount, u64);
 clock_type!(SampleBlockFillCursor, u16);
 
-/// Positive source extent used only to determine the normal-callback count.
+/// Positive source extent and the final DSP block policy of its meter input.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct MeterSourceSampleCount(u64);
+pub struct MeterSourceSampleCount {
+    samples: u64,
+    complete_pcm_tail: bool,
+}
 
 impl MeterSourceSampleCount {
     pub fn new(value: u64) -> Result<Self, SampleBlockQueueError> {
         if value == 0 || value > i64::MAX as u64 {
             Err(SampleBlockQueueError::InvalidSourceSampleCount)
         } else {
-            Ok(Self(value))
+            Ok(Self {
+                samples: value,
+                complete_pcm_tail: false,
+            })
         }
     }
 
     pub const fn value(self) -> u64 {
-        self.0
+        self.samples
+    }
+
+    pub(super) fn with_complete_pcm_tail(self) -> Self {
+        Self {
+            complete_pcm_tail: true,
+            ..self
+        }
+    }
+
+    /// Cumulative samples scheduled and published after this many callbacks.
+    pub(super) fn output_position(self, callbacks: u64) -> (u64, u64) {
+        let normal = self.samples.div_ceil(METER_CALLBACK_SAMPLES_U64);
+        // The public extent is at most i64::MAX. Rounding this by two small
+        // blocks and adding the three drains all fit in u64.
+        let scheduled = if self.complete_pcm_tail && callbacks >= normal {
+            self.samples
+                .next_multiple_of(960)
+                .next_multiple_of(METER_COMPLETE_BLOCK_SAMPLES_U64)
+        } else {
+            callbacks.min(normal) * METER_CALLBACK_SAMPLES_U64
+        };
+        let available =
+            (callbacks * METER_CALLBACK_SAMPLES_U64).saturating_sub(METER_STARTUP_SAMPLES);
+        let published =
+            if self.complete_pcm_tail && callbacks == normal + METER_ZERO_DRAIN_CALLBACKS {
+                // The very last block can need a few additional digital-zero samples.
+                scheduled
+            } else {
+                scheduled.min(available)
+            };
+        (scheduled, published)
     }
 }
 
@@ -269,9 +306,7 @@ impl SampleBlockQueueState {
             .and_then(|samples| samples.checked_div(METER_CALLBACK_SAMPLES_U64))
             .and_then(|callbacks| callbacks.checked_add(1))
             .ok_or(SampleBlockQueueError::ArithmeticOverflow)?;
-        let expected_published_samples = normal_callbacks
-            .checked_mul(METER_CALLBACK_SAMPLES_U64)
-            .ok_or(SampleBlockQueueError::ArithmeticOverflow)?;
+        let (expected_published_samples, _) = source_samples.output_position(normal_callbacks);
         normal_callbacks
             .checked_add(METER_ZERO_DRAIN_CALLBACKS)
             .and_then(|callbacks| callbacks.checked_mul(METER_CALLBACK_SAMPLES_U64))
@@ -324,7 +359,7 @@ impl SampleBlockQueueState {
     }
 
     pub const fn source_padding_samples(&self) -> MeterSampleCount {
-        MeterSampleCount(self.expected_published_samples.0 - self.source_samples.0)
+        MeterSampleCount(self.expected_published_samples.0 - self.source_samples.value())
     }
 
     pub const fn next_callback_index(&self) -> MeterCallbackIndex {
@@ -398,7 +433,7 @@ impl SampleBlockQueueState {
 
     fn validate(&self) -> Result<(), SampleBlockQueueError> {
         let total_callbacks = self.total_callback_count()?;
-        if self.source_samples.0 == 0
+        if self.source_samples.value() == 0
             || self.normal_callback_count.0 == 0
             || self.next_callback_index.0 > total_callbacks
             || self.startup_remaining.0 > METER_STARTUP_SAMPLES
@@ -426,10 +461,9 @@ impl SampleBlockQueueState {
             return Err(SampleBlockQueueError::StateInvalid);
         }
 
-        let normal_callbacks_seen = self.next_callback_index.0.min(self.normal_callback_count.0);
-        let scheduled_samples = normal_callbacks_seen
-            .checked_mul(METER_CALLBACK_SAMPLES_U64)
-            .ok_or(SampleBlockQueueError::StateInvalid)?;
+        let (scheduled_samples, _) = self
+            .source_samples
+            .output_position(self.next_callback_index.0);
         if self
             .published_samples
             .0
@@ -564,23 +598,13 @@ pub fn stage_sample_block_queue_callback(
     }
     validate_frame(&frame)?;
 
-    let mut scheduler_pending = before.scheduler_pending.0;
-    if frame.phase == MeterCallbackPhase::NormalSource {
-        scheduler_pending = scheduler_pending
-            .checked_add(METER_CALLBACK_SAMPLES_U64)
-            .ok_or(SampleBlockQueueError::ArithmeticOverflow)?;
-    }
     let skipped = before.startup_remaining.0.min(METER_CALLBACK_SAMPLES_U64);
     let next_startup = before.startup_remaining.0 - skipped;
-    let available = METER_CALLBACK_SAMPLES_U64 - skipped;
-    let valid = scheduler_pending.min(available);
-    let next_scheduler_pending = scheduler_pending - valid;
-
-    let published_end = before
-        .published_samples
-        .0
-        .checked_add(valid)
-        .ok_or(SampleBlockQueueError::ArithmeticOverflow)?;
+    let (scheduled, published_end) = before
+        .source_samples
+        .output_position(before.next_callback_index.0 + 1);
+    let valid = published_end - before.published_samples.0;
+    let next_scheduler_pending = scheduled - published_end;
     let fill_with_new_samples = u64::from(before.block_fill_cursor.0)
         .checked_add(valid)
         .ok_or(SampleBlockQueueError::ArithmeticOverflow)?;
@@ -604,8 +628,18 @@ pub fn stage_sample_block_queue_callback(
         usize::try_from(skipped).map_err(|_| SampleBlockQueueError::ArithmeticOverflow)?;
     let valid_length =
         usize::try_from(valid).map_err(|_| SampleBlockQueueError::ArithmeticOverflow)?;
+    let source_length = if before.source_samples.complete_pcm_tail {
+        valid.min(
+            before
+                .source_samples
+                .value()
+                .saturating_sub(before.published_samples.0),
+        ) as usize
+    } else {
+        valid_length
+    };
     let published_end_offset = skipped_offset
-        .checked_add(valid_length)
+        .checked_add(source_length)
         .ok_or(SampleBlockQueueError::ArithmeticOverflow)?;
     let completed_capacity = usize::try_from(completed_block_count)
         .map_err(|_| SampleBlockQueueError::CapacityUnavailable)?;
@@ -621,6 +655,7 @@ pub fn stage_sample_block_queue_callback(
         .zip(frame.sample_words)
     {
         destination.extend_from_slice(&source[skipped_offset..published_end_offset]);
+        destination.resize(destination.len() + valid_length - source_length, 0);
     }
 
     let mut completed_blocks = Vec::new();

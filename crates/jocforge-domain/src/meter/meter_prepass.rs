@@ -234,7 +234,7 @@ impl IndependentMeterPrepass {
     ) -> Result<IndependentMeterPrepassState, IndependentMeterPrepassError> {
         let lfe = MeterLfeDelayState::cold(source_samples)
             .map_err(IndependentMeterPrepassError::ColdFrontend)?;
-        let post_render = PostRenderMeterState::cold(source_samples.value(), k_matrix)
+        let post_render = PostRenderMeterState::cold_for_source(source_samples, k_matrix)
             .map_err(IndependentMeterPrepassError::ColdPostRender)?;
         Ok(IndependentMeterPrepassState {
             phase: IndependentMeterPrepassPhase::Meter,

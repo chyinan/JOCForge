@@ -221,6 +221,7 @@ pub struct StandaloneMeterIdentity {
     config_sha256: [u8; 32],
     source_channels: MeterSourceChannelCount,
     pcm_bits: u16,
+    fixed_channel_pcm: bool,
 }
 
 impl StandaloneMeterIdentity {
@@ -238,6 +239,7 @@ impl StandaloneMeterIdentity {
             config_sha256,
             source_channels,
             pcm_bits: 24,
+            fixed_channel_pcm: false,
         }
     }
 
@@ -245,6 +247,28 @@ impl StandaloneMeterIdentity {
     pub const fn with_pcm_bits(mut self, bits: u16) -> Self {
         self.pcm_bits = bits;
         self
+    }
+
+    /// Binds the meter to the admitted fixed-channel source's actual storage format and scene.
+    pub(super) fn for_fixed_pcm(
+        programme_id: ProgrammeId,
+        attempt: AttemptId,
+        prepared: &super::prepared_job_identity::PreparedJobInputIdentity,
+    ) -> Result<Self, StandaloneMeterRootError> {
+        let source = prepared
+            .pcm_provenance()
+            .ok_or(StandaloneMeterRootError::UnsupportedSourceChannels)?;
+        let channels = u16::try_from(source.scene().channels().len())
+            .map_err(|_| StandaloneMeterRootError::UnsupportedSourceChannels)?;
+        Ok(Self {
+            programme_id,
+            attempt,
+            input_sha256: prepared.resource().input_sha256(),
+            config_sha256: prepared.normalized_configuration().config_sha256(),
+            source_channels: MeterSourceChannelCount::new(channels),
+            pcm_bits: source.format().bits(),
+            fixed_channel_pcm: true,
+        })
     }
 
     pub fn programme_id(&self) -> &ProgrammeId {
@@ -318,9 +342,7 @@ impl StandaloneMeterSchedule {
         let meter_callbacks = normal_callbacks
             .checked_add(SELECTED_ZERO_DRAINS)
             .ok_or(StandaloneMeterRootError::UnsupportedSourceExtent)?;
-        let published_samples = normal_callbacks
-            .checked_mul(SELECTED_CALLBACK_SAMPLES)
-            .ok_or(StandaloneMeterRootError::UnsupportedSourceExtent)?;
+        let (published_samples, _) = source_samples.output_position(normal_callbacks);
         let source_padding_samples = published_samples
             .checked_sub(samples)
             .ok_or(StandaloneMeterRootError::UnsupportedSourceExtent)?;
@@ -525,9 +547,14 @@ impl StandaloneMeterRoot {
         k_matrix: KMatrixProvider,
         prepass: IndependentMeterPrepass,
     ) -> Result<Self, StandaloneMeterRootError> {
-        if !matches!(identity.pcm_bits, 16 | 24)
-            || !identity.source_channels().is_selected_profile_supported()
-        {
+        let supported = if identity.fixed_channel_pcm {
+            matches!(identity.pcm_bits, 16 | 24 | 32)
+                && (1..=16).contains(&identity.source_channels().value())
+        } else {
+            matches!(identity.pcm_bits, 16 | 24)
+                && identity.source_channels().is_selected_profile_supported()
+        };
+        if !supported {
             return Err(StandaloneMeterRootError::UnsupportedSourceChannels);
         }
         let schedule = StandaloneMeterSchedule::for_source_samples(source_samples)?;
