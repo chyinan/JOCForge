@@ -47,13 +47,13 @@ Layout, substream, carriage and container flags are in the encoding pages. `jocf
 
 Build the CLI from this checkout. For a 48 kHz 7.1.4 speaker mix in WAVE, request the 5.1 reconstruction profile at 1024 kbps. Relative paths resolve from the current directory.
 
-```sh
+```text
 jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx3 --data-rate 1024
 ```
 
 For headerless interleaved PCM, specify the sample format and rate. This example writes one second of 480 Hz tone to the front-left channel of a 7.1.4 mix. Run it in a directory with a fresh output name.
 
-```sh
+```text
 python -c "import struct, pathlib; pathlib.Path('tone.pcm').write_bytes(b''.join(struct.pack('<12f', 0.125 if i%100<50 else -0.125, *([0.0]*11)) for i in range(48000)))"
 jocforge encode-pcm tone.pcm tone.ec3 --input-format f32le --sample-rate 48000 --channel-layout 7.1.4
 ```
@@ -82,7 +82,7 @@ In 5.x, a complete rear pair (`BL,BR`) may replace the side pair. Front wide and
 
 A pipe uses a fixed −31 dB dialnorm and the `film_light` line and RF DRC profiles by default. Use `--custom-dialnorm` (−31 to −1 dB) and the two DRC switches to override them. Each `-` selects the corresponding process stream. Stdin takes interleaved raw PCM. Stdout carries complete elementary EC-3 access units and diagnostics use stderr. The same explicit metadata settings work with file paths. The example below uses the tone generated above in a POSIX shell or Windows Command Prompt.
 
-```sh
+```text
 jocforge encode-pcm - - --channel-layout 7.1.4 --input-format f32le --sample-rate 48000 --custom-dialnorm -24 --line-mode-drc-profile none --rf-mode-drc-profile none < tone.pcm > live.ec3
 ```
 
@@ -114,7 +114,7 @@ Use a fresh filename for each example. Host callers can query per-epoch latency,
 
 Examples of output selections are `--joc-layout idx3 --data-rate 1024` for a 5.1 reconstruction and `--joc-layout idx4 --total-rate 1664` for the paired profile. A 9.1.6 input can use the latter.
 
-```sh
+```text
 jocforge encode-pcm input.wav output.ec3 --channel-layout 9.1.6 --joc-layout idx4 --total-rate 1664
 ```
 

@@ -47,13 +47,13 @@ jocforge encode "$PWD/input.adm.wav" "$PWD/flat7x/mix.candidate.ec3" --joc-layou
 
 先从当前源码构建 CLI。下面的命令读取 48 kHz、7.1.4 声道的 WAVE，使用 5.1 重建布局和 1024 kbps 码率。相对路径从当前目录解析。
 
-```sh
+```text
 jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx3 --data-rate 1024
 ```
 
 读取无文件头的交错 PCM 时，需要指定采样格式和采样率。下面的示例生成一秒钟的 7.1.4 音频，左前声道播放 480 Hz 方波。请在输出文件名可用的目录中运行。
 
-```sh
+```text
 python -c "import struct, pathlib; pathlib.Path('tone.pcm').write_bytes(b''.join(struct.pack('<12f', 0.125 if i%100<50 else -0.125, *([0.0]*11)) for i in range(48000)))"
 jocforge encode-pcm tone.pcm tone.ec3 --input-format f32le --sample-rate 48000 --channel-layout 7.1.4
 ```
@@ -82,7 +82,7 @@ jocforge encode-pcm tone.pcm tone.ec3 --input-format f32le --sample-rate 48000 -
 
 实时管道默认使用固定的 −31 dB 对白归一化值，线路和射频 DRC 均为 `film_light`。用 `--custom-dialnorm` 可在 −31 至 −1 dB 范围内指定数值，也可分别指定两个 DRC 配置。输入位置的 `-` 从标准输入读取交错 raw PCM，输出位置的 `-` 向标准输出写入完整的 EC-3 访问单元。诊断消息写入标准错误。使用文件路径时也可以指定相同的元数据。下面的命令可以在 POSIX shell 或 Windows 命令提示符中读取前例生成的音频。
 
-```sh
+```text
 jocforge encode-pcm - - --channel-layout 7.1.4 --input-format f32le --sample-rate 48000 --custom-dialnorm -24 --line-mode-drc-profile none --rf-mode-drc-profile none < tone.pcm > live.ec3
 ```
 
@@ -114,7 +114,7 @@ encode_speaker_tone.exe c-tone.ec3
 
 例如，`--joc-layout idx3 --data-rate 1024` 选择 5.1 重建布局。`--joc-layout idx4 --total-rate 1664` 选择成对子流。下面的命令读取 9.1.6 输入。
 
-```sh
+```text
 jocforge encode-pcm input.wav output.ec3 --channel-layout 9.1.6 --joc-layout idx4 --total-rate 1664
 ```
 
