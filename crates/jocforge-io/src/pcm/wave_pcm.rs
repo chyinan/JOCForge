@@ -63,7 +63,12 @@ pub(super) fn read_header(source: &mut (impl Read + Seek)) -> io::Result<WaveHea
             let riff_size = resolved_size(short_riff_size, le_u64(&ds64[8..]))?;
             let sizes = LargeChunkSizes {
                 data: le_u64(&ds64[16..]),
-                samples: le_u64(&ds64[24..]),
+                // In BW64 these are dummy words that readers must ignore (BS.2088 §4.2).
+                samples: if &header[..4] == b"RF64" {
+                    le_u64(&ds64[24..])
+                } else {
+                    0
+                },
                 next_entry: 48,
                 entries_left: entries,
             };
