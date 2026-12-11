@@ -8,8 +8,6 @@ pub use jocforge_application::source_frame_bridge::{
 };
 pub use jocforge_application::{FileRenderTiming, ResourceIdentity, SourceTimeRangeError};
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -2863,24 +2861,24 @@ pub(crate) struct CliRunIdentity {
     pub(crate) staging_owner: OutputStagingOwnerId,
 }
 
-/// Distinguishes concurrent requests inside one process or isolate.
-///
-/// The native targets read the wall clock. A browser isolate has no clock, so it counts attempts
-/// instead; the nonce never reaches the bitstream, it only separates staging owners.
+/// Native jobs receive an OS-generated epoch independent of process clock resolution.
 #[cfg(not(target_arch = "wasm32"))]
-fn run_nonce() -> Result<u128, EncodeRequestError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .map_err(|_| EncodeRequestError::ProgrammeIdentity)
+fn run_nonce() -> Result<([u8; 16], u64), EncodeRequestError> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| EncodeRequestError::ProgrammeIdentity)?;
+    let mut attempt = [0; 8];
+    attempt.copy_from_slice(&bytes[..8]);
+    Ok((bytes, u64::from_le_bytes(attempt)))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn run_nonce() -> Result<u128, EncodeRequestError> {
-    static NEXT_ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    Ok(u128::from(
-        NEXT_ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    ))
+fn run_nonce() -> Result<([u8; 16], u64), EncodeRequestError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(1);
+    let attempt = NEXT_ATTEMPT
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |i| i.checked_add(1))
+        .map_err(|_| EncodeRequestError::ProgrammeIdentity)?;
+    Ok((u128::from(attempt).to_le_bytes(), attempt))
 }
 
 /// The process identity used only to keep attempt labels distinct.
@@ -2898,8 +2896,8 @@ fn run_process_id() -> u32 {
 }
 
 pub(crate) fn fresh_run_identity() -> Result<CliRunIdentity, EncodeRequestError> {
-    let nonce = run_nonce()?;
-    let attempt = u64::try_from(nonce).map_err(|_| EncodeRequestError::ProgrammeIdentity)?;
+    let (nonce, attempt) = run_nonce()?;
+    let nonce = u128::from_le_bytes(nonce);
     let unique_label = format!("jocforge-cli-{}-{nonce}", run_process_id());
     let programme_id =
         ProgrammeId::new(&unique_label).map_err(|_| EncodeRequestError::ProgrammeIdentity)?;
@@ -2933,6 +2931,33 @@ mod tests {
         resolve_encode_request_route, run_with_data_rate, run_with_data_rate_and_joc_layout,
         selected_full_file_job_xml,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn concurrent_job_openings_get_distinct_programmes_attempts_and_staging_owners() {
+        use std::collections::HashSet;
+        let mut programmes = HashSet::new();
+        let mut attempts = HashSet::new();
+        let mut staging = HashSet::new();
+        std::thread::scope(|threads| {
+            let calls: Vec<_> = (0..16)
+                .map(|_| {
+                    threads.spawn(|| {
+                        (0..64)
+                            .map(|_| super::fresh_run_identity().unwrap())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            for call in calls {
+                for identity in call.join().unwrap() {
+                    assert!(programmes.insert(identity.programme));
+                    assert!(attempts.insert(identity.attempt));
+                    assert!(staging.insert(identity.staging_owner.as_str().to_owned()));
+                }
+            }
+        });
+    }
+
     use jocforge_application::meter_source_bridge::CodecRateProfile;
     use jocforge_application::meter_source_bridge::JocReconstructionLayout;
     use std::path::Path;

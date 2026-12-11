@@ -13,6 +13,8 @@ tags:
 
 ## 导航
 
+- [固定扬声器 PCM 交接](./handoffs/fixed-speaker-pcm.md)：九种输入布局、离线测量、实时 AU、独立渲染和性能复测。
+
 - [实现 Agent 状态](./agents/implementation-agent.md)：仅记录隔离实现侧的状态和下一步。
 - [已验证结论](./shared/verified-conclusions.md)：仅列有封签或已批准 Wash 包支持的结论。
 - [证据索引](./shared/evidence-index.md)：记录 sanitized 包 ID、hash、状态和本地 supplement 路径。

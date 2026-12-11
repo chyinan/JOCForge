@@ -298,12 +298,7 @@ impl PcmEncoderSession {
                             self.produced
                         )));
                     }
-                    let Some(worker) = &self.worker else {
-                        return Err(self.retire("finishing session has no worker".into()));
-                    };
-                    worker
-                        .exchange(Command::Finish(expected_aus + 2, expected_aus))
-                        .map_err(|error| self.retire(error))?;
+                    self.exchange(Command::Finish(expected_aus + 2, expected_aus))?;
                     self.worker.take();
                     self.state = State::Finished;
                 }
@@ -313,12 +308,7 @@ impl PcmEncoderSession {
 
     fn process(&mut self, phase: CallbackPhase) -> Result<(), PcmStreamError> {
         let request = Command::Process(std::mem::take(&mut self.block), phase, self.buffered);
-        let reply = self
-            .worker
-            .as_ref()
-            .expect("active session has a worker")
-            .exchange(request)
-            .map_err(|error| self.retire(error))?;
+        let reply = self.exchange(request)?;
         let Reply::Processed(block, au) = reply else {
             return Err(self.retire("unexpected encoder worker response".into()));
         };
@@ -350,6 +340,13 @@ impl PcmEncoderSession {
             self.produced += 1;
         }
         Ok(())
+    }
+
+    fn exchange(&mut self, command: Command) -> Result<Reply, PcmStreamError> {
+        let Some(worker) = self.worker.as_ref() else {
+            return Err(self.retire("PCM encoder worker is unavailable".into()));
+        };
+        worker.exchange(command).map_err(|error| self.retire(error))
     }
 
     fn presentation_timing(&mut self) -> Result<PcmPresentationTiming, PcmStreamError> {

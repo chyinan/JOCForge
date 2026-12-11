@@ -13,7 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 use std::process::Command;
 
 const SYNTHETIC_PROVIDER: &[u8] = include_bytes!(
@@ -573,12 +573,12 @@ fn finalize_preflight_never_overwrites_an_existing_product() {
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 const RENAME_COLLISION_DESTINATION_ENV: &str = "JOCFORGE_RENAME_COLLISION_DESTINATION";
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 #[test]
-fn windows_create_collision_destination_child() -> io::Result<()> {
+fn create_collision_destination_child() -> io::Result<()> {
     let Some(destination) = std::env::var_os(RENAME_COLLISION_DESTINATION_ENV) else {
         return Ok(());
     };
@@ -590,10 +590,9 @@ fn windows_create_collision_destination_child() -> io::Result<()> {
     file.sync_all()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 #[test]
-fn windows_finalize_uses_atomic_no_replace_when_destination_appears_after_preflight()
--> io::Result<()> {
+fn finalize_uses_atomic_no_replace_when_destination_appears_after_preflight() -> io::Result<()> {
     let scratch = ScratchDirectory::new()?;
     let (owner, mut staging) = terminal_output(&scratch);
     let proposal = owner.prepare_finalize().unwrap();
@@ -607,7 +606,7 @@ fn windows_finalize_uses_atomic_no_replace_when_destination_appears_after_prefli
             || {
                 let status = Command::new(std::env::current_exe()?)
                     .arg("--exact")
-                    .arg("atomic_output::tests::windows_create_collision_destination_child")
+                    .arg("atomic_output::tests::create_collision_destination_child")
                     .arg("--nocapture")
                     .env(RENAME_COLLISION_DESTINATION_ENV, &destination)
                     .status()?;

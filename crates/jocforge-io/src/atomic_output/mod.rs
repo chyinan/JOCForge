@@ -84,6 +84,7 @@ pub enum OutputIoFailure {
     IntentPathExists,
     FinalPathExistsAtRename,
     Rename,
+    StagingUnlinkAfterPublication,
     ParentFsyncAfterRename,
 }
 
@@ -204,7 +205,7 @@ impl std::error::Error for OutputIoError {}
 enum SessionState {
     Open,
     Abandoned,
-    ExposureUncertain,
+    ExposureUncertain(OutputIoFailure),
     Finalized,
 }
 
@@ -308,11 +309,8 @@ impl AtomicOutputStaging {
                 OutputIoFailure::SessionFinalized,
             ));
         }
-        if self.state == SessionState::ExposureUncertain {
-            return Err(OutputIoError::new(
-                OutputIoPhase::AppendPreflight,
-                OutputIoFailure::ParentFsyncAfterRename,
-            ));
+        if let SessionState::ExposureUncertain(failure) = self.state {
+            return Err(OutputIoError::new(OutputIoPhase::AppendPreflight, failure));
         }
 
         let result = self.append_inner(proposal);
@@ -337,7 +335,7 @@ impl AtomicOutputStaging {
                     proposal.retire_staging_failure(),
                 ));
             }
-            SessionState::ExposureUncertain => {
+            SessionState::ExposureUncertain(_) => {
                 return Err(Flat7xAtomicAppendFailure::ExposureUncertain(
                     proposal.retire_staging_failure(),
                 ));
@@ -406,10 +404,10 @@ impl AtomicOutputStaging {
                     OutputIoFailure::SessionAbandoned,
                 ));
             }
-            SessionState::ExposureUncertain => {
+            SessionState::ExposureUncertain(failure) => {
                 return Err(OutputIoError::new(
                     OutputIoPhase::FinalizePreflight,
-                    OutputIoFailure::ParentFsyncAfterRename,
+                    failure,
                 ));
             }
             SessionState::Finalized => {
@@ -428,8 +426,12 @@ impl AtomicOutputStaging {
                 Ok(receipt)
             }
             Err(error) => {
-                self.state = if error.failure() == OutputIoFailure::ParentFsyncAfterRename {
-                    SessionState::ExposureUncertain
+                self.state = if matches!(
+                    error.failure(),
+                    OutputIoFailure::ParentFsyncAfterRename
+                        | OutputIoFailure::StagingUnlinkAfterPublication
+                ) {
+                    SessionState::ExposureUncertain(error.failure())
                 } else {
                     SessionState::Abandoned
                 };
@@ -643,9 +645,7 @@ impl AtomicOutputStaging {
             .map_err(|error| OutputIoError::from_io(OutputIoPhase::FinalizeIntentSync, &error))?;
         drop(intent_file);
 
-        // This is an advisory preflight. Windows also performs an atomic
-        // handle-based no-replace rename; other platforms keep the previous
-        // path-based behavior without a cross-process no-replace guarantee.
+        // The final namespace operation also checks the destination atomically.
         if path_exists(&product_path)
             .map_err(|error| OutputIoError::from_io(OutputIoPhase::FinalizeRename, &error))?
         {
@@ -680,8 +680,17 @@ impl AtomicOutputStaging {
         #[cfg(windows)]
         let rename_result = windows_rename::rename_file_no_replace(&rename_file, &product_path);
         #[cfg(not(windows))]
-        let rename_result = fs::rename(&staging_path, &product_path);
+        let rename_result = fs::hard_link(&staging_path, &product_path);
         rename_result.map_err(|error| final_rename_error(&error))?;
+
+        // The product now names the complete, synced inode. A cleanup failure
+        // after this point must report possible product exposure.
+        #[cfg(not(windows))]
+        fs::remove_file(&staging_path).map_err(|error| OutputIoError {
+            phase: OutputIoPhase::FinalizeRename,
+            failure: OutputIoFailure::StagingUnlinkAfterPublication,
+            io_kind: Some(error.kind()),
+        })?;
 
         #[cfg(windows)]
         drop(rename_file);
@@ -723,7 +732,7 @@ impl AtomicOutputStaging {
     }
 
     pub fn is_exposure_uncertain(&self) -> bool {
-        self.state == SessionState::ExposureUncertain
+        matches!(self.state, SessionState::ExposureUncertain(_))
     }
 }
 
@@ -755,7 +764,11 @@ fn final_rename_error(error: &io::Error) -> OutputIoError {
 fn final_rename_error(error: &io::Error) -> OutputIoError {
     OutputIoError {
         phase: OutputIoPhase::FinalizeRename,
-        failure: OutputIoFailure::Rename,
+        failure: if error.kind() == io::ErrorKind::AlreadyExists {
+            OutputIoFailure::FinalPathExistsAtRename
+        } else {
+            OutputIoFailure::Rename
+        },
         io_kind: Some(error.kind()),
     }
 }

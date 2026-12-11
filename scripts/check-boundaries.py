@@ -235,7 +235,7 @@ def check_unsafe_boundary(root):
 
  ck(sorted(allow_sites)==sorted(expected_allow_sites),'unsafe_code allow sites must be exact and unique: '+repr(allow_sites))
 
- domain_code=code_by_path['crates/jocforge-domain/src/publication/output_owner.rs'];io_code=code_by_path['crates/jocforge-io/src/atomic_output/mod.rs'];io_source=(root/'crates/jocforge-io/src/atomic_output/mod.rs').read_text(encoding='utf-8');windows_code=code_by_path['crates/jocforge-io/src/atomic_output/windows_rename.rs']
+ domain_code=code_by_path['crates/jocforge-domain/src/publication/output_owner.rs'];io_code=code_by_path['crates/jocforge-io/src/atomic_output/mod.rs'];windows_code=code_by_path['crates/jocforge-io/src/atomic_output/windows_rename.rs']
 
  ck(len(re.findall(r'#\s*\[\s*allow\s*\(\s*unsafe_code\s*\)\s*\]\s*pub\s+unsafe\s+fn\s+record_durable_io_success\b',domain_code))==1,'only OutputAppendProposal::record_durable_io_success may mint append durability receipts unsafely')
 
@@ -278,11 +278,11 @@ def check_unsafe_boundary(root):
 
  ck('windows_rename::open_parent_directory(parent)'in io_code and 'windows_rename::open_staging_file_for_rename(&staging_path)'in io_code and 'windows_rename::rename_file_no_replace(&rename_file, &product_path)'in io_code and 'windows_rename::is_destination_exists(error)'in io_code and 'map_err(|error| final_rename_error(&error))'in io_code and 'OutputIoFailure::FinalPathExistsAtRename'in io_code and 'path_exists(&product_path)'in io_code,'final path precheck is advisory; the OS rename collision maps to FinalPathExistsAtRename')
 
- ck('#[cfg(not(windows))]'in io_code and 'fs::rename(&staging_path, &product_path)'in io_code and 'without a cross-process no-replace guarantee'in io_source,'non-Windows rename behavior retains its narrower documented boundary')
+ ck('#[cfg(not(windows))]'in io_code and 'fs::hard_link(&staging_path, &product_path)'in io_code and 'fs::remove_file(&staging_path)'in io_code and 'OutputIoFailure::StagingUnlinkAfterPublication'in io_code,'non-Windows publishes with atomic no-replace and tracks post-publication cleanup failures')
 
  tests_source=(root/'crates/jocforge-io/src/atomic_output/tests.rs').read_text(encoding='utf-8');tests=rust_code_without_comments(tests_source)
 
- ck('windows_finalize_uses_atomic_no_replace_when_destination_appears_after_preflight'in tests and 'windows_create_collision_destination_child'in tests and 'OutputIoFailure::FinalPathExistsAtRename'in tests and 'io::ErrorKind::AlreadyExists'in tests and 'created by competing process'in tests_source,'Windows tests exercise a post-preflight cross-process destination collision and preserve both files')
+ ck('finalize_uses_atomic_no_replace_when_destination_appears_after_preflight'in tests and 'create_collision_destination_child'in tests and 'OutputIoFailure::FinalPathExistsAtRename'in tests and 'io::ErrorKind::AlreadyExists'in tests and 'created by competing process'in tests_source,'Windows and Unix tests exercise a post-preflight cross-process destination collision and preserve both files')
 
 
 
