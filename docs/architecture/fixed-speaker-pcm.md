@@ -79,6 +79,21 @@ application 保留单独的 ADM 资源准入及其真实 AXML、CHNA、DBMD 来�
 
 domain 负责布局校验、几何和场景映射。io 负责容器边界、样本解码及短读。application 绑定输入、profile、programme 与 attempt；pipeline 驱动预扫、push/pull 和已有编码 owner。普通、成对或多子流的输出须走各自的完整组装、完整性检查和发布流程。文件仅在成功 finalize 后公开最终目的地。流发布的最小单位是含其所需子流的完整 AU，后续致命错误通过终态报告。
 
+### 宿主可查询的延迟
+
+Rust 宿主通过 `PcmEncoderSession::latency()` 查询当前 epoch。所有计数都以 48 kHz 的**样本帧**为单位，除以 48 可换算为毫秒。每次 `reset()` 或 `seek(position)` 重新开始采集。
+
+| API 字段 | 来源 | 数值或含义 |
+| --- | --- | --- |
+| `codec_delay_samples` | core 节目对齐约定 | 256 帧，约 5.33 ms。首个 AU 的 `skip_samples` 标出这一段。 |
+| `callback_lookahead_samples` | 编码流水线调度推导 | 完整输入块之后还有 4 次 1,536 帧的回调，共 6,144 帧或 128 ms。 |
+| `first_live_au_input_frames` | 首块加 4 次回调 | 连续供给 7,680 帧（160 ms 的输入）后能生成首包。短节目可以在 EOF drain 时生成首包。 |
+| `steady_programme_lookahead_samples` | 调度与节目对齐共同推导 | 6,400 帧，约 133.33 ms。从该 AU 有效节目段末尾到生成该 AU 时已接受的输入位置。 |
+| `first_au_produced_at_frames`、`first_au_pulled_at_frames` | 会话实际计数 | 分别记录生成首包和宿主首次取包时已接受的输入帧数。缓取输出时两个计数可能不同。 |
+| `first_au_produced_after_finish`、`last_live_lookahead_frames` | 会话实际状态 | 前者记录首包是否在 EOF 后生成。后者记录最近一次 EOF 前生成 AU 时的实际前视量。 |
+
+`None` 表示本 epoch 尚无对应观测。长度为 N 的非空节目交付 `ceil((N + 256) / 1536)` 个 AU。每包的 `pts_samples` 指向该包首个有效节目样本，所有包的 `valid_samples` 之和为 N。宿主以 `skip_samples` 和 `valid_samples` 选择有效范围。若需实际墙钟首包时延，可在构造完成、首个 push 和第一次成功 pull 处分别读取单调时钟。设备缓冲、宿主调度、解码器渲染及滤波器的频率相关群延迟需要在各自的播放链路测量。
+
 ## 验收
 
 1. 对九种布局逐声道输入可定位的脉冲或错开的窄带音，检查内部目的地、独立解码的实际能量与方位。单测分别验证左右、侧后、顶前中后、宽声道与 LFE 专路。仅静音文件或语法解析通过只证明对应的结构行为。
