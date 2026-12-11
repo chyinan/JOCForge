@@ -313,7 +313,7 @@ fn raw_q_zero_remains_a_valid_zero_bap_input_vector() {
         frame
             .blocks()
             .iter()
-            .flat_map(|block| block.rows())
+            .flat_map(jocforge_domain::codec::bap::Flat7xD0BapBlock::rows)
             .flatten()
             .count(),
         FLAT7X_D0_BAP_BLOCK_COUNT * FLAT7X_D0_BAP_CHANNEL_COUNT * FLAT7X_D0_BAP_BIN_COUNT
@@ -322,7 +322,7 @@ fn raw_q_zero_remains_a_valid_zero_bap_input_vector() {
         frame
             .blocks()
             .iter()
-            .flat_map(|block| block.rows())
+            .flat_map(jocforge_domain::codec::bap::Flat7xD0BapBlock::rows)
             .flatten()
             .all(|bap| *bap == 0)
     );
@@ -330,8 +330,6 @@ fn raw_q_zero_remains_a_valid_zero_bap_input_vector() {
 
 #[test]
 fn d0_frame_search_rejects_an_empty_emdf_container_before_candidate_search() {
-    let (spectrum_by_block, exponent_rows_by_block) = synthetic_six_block_inputs();
-    let bap_parameters = Flat7xD0BapParameters::etsi_ts_102_366_v1_4_1();
     let empty_container = [];
 
     assert!(matches!(

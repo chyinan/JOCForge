@@ -958,72 +958,6 @@ pub enum MainSpatialCallbackParentError {
     SpatialAudio(jocforge_domain::spatial::SpatialAudioError),
 }
 
-#[cfg(test)]
-mod cached_delivery_clock_tests {
-    use super::{MainSpatialCallbackParentError, validate_cached_delivery_clock};
-    use jocforge_domain::timeline::FrontendCallbackIndex;
-
-    #[test]
-    fn cached_drains_keep_frontend_at_normal_boundary_while_delivery_advances() {
-        let normal_callbacks = 4_247_u64;
-        let frontend_index = FrontendCallbackIndex::new(4_247);
-        for value in 4_247..4_251 {
-            let delivery = FrontendCallbackIndex::new(value);
-            assert!(matches!(
-                validate_cached_delivery_clock(
-                    frontend_index,
-                    delivery,
-                    delivery,
-                    delivery,
-                    delivery,
-                    normal_callbacks,
-                ),
-                Ok(index) if index == delivery
-            ));
-        }
-    }
-
-    #[test]
-    fn cached_delivery_clock_rejects_stale_frontend_source_or_spatial_indexes() {
-        let normal_callbacks = 4_247_u64;
-        let frontend_index = FrontendCallbackIndex::new(4_247);
-        let delivery = FrontendCallbackIndex::new(4_248);
-        assert!(matches!(
-            validate_cached_delivery_clock(
-                FrontendCallbackIndex::new(4_246),
-                delivery,
-                delivery,
-                delivery,
-                delivery,
-                normal_callbacks,
-            ),
-            Err(MainSpatialCallbackParentError::CallbackIndexMismatch)
-        ));
-        assert!(matches!(
-            validate_cached_delivery_clock(
-                frontend_index,
-                delivery,
-                FrontendCallbackIndex::new(4_247),
-                delivery,
-                delivery,
-                normal_callbacks,
-            ),
-            Err(MainSpatialCallbackParentError::CallbackIndexMismatch)
-        ));
-        assert!(matches!(
-            validate_cached_delivery_clock(
-                frontend_index,
-                FrontendCallbackIndex::new(4_251),
-                FrontendCallbackIndex::new(4_251),
-                FrontendCallbackIndex::new(4_251),
-                FrontendCallbackIndex::new(4_251),
-                normal_callbacks,
-            ),
-            Err(MainSpatialCallbackParentError::CallbackIndexMismatch)
-        ));
-    }
-}
-
 impl Deref for MainSpatialCallbackCandidate {
     type Target = SpatialProductionCallbackProposal;
 
@@ -1505,4 +1439,70 @@ fn stage_main_spatial_callback_inner(
         parameters: component_parameters,
     })
     .map_err(MainSpatialCallbackError::Callback)
+}
+
+#[cfg(test)]
+mod cached_delivery_clock_tests {
+    use super::{MainSpatialCallbackParentError, validate_cached_delivery_clock};
+    use jocforge_domain::timeline::FrontendCallbackIndex;
+
+    #[test]
+    fn cached_drains_keep_frontend_at_normal_boundary_while_delivery_advances() {
+        let normal_callbacks = 4_247_u64;
+        let frontend_index = FrontendCallbackIndex::new(4_247);
+        for value in 4_247..4_251 {
+            let delivery = FrontendCallbackIndex::new(value);
+            assert!(matches!(
+                validate_cached_delivery_clock(
+                    frontend_index,
+                    delivery,
+                    delivery,
+                    delivery,
+                    delivery,
+                    normal_callbacks,
+                ),
+                Ok(index) if index == delivery
+            ));
+        }
+    }
+
+    #[test]
+    fn cached_delivery_clock_rejects_stale_frontend_source_or_spatial_indexes() {
+        let normal_callbacks = 4_247_u64;
+        let frontend_index = FrontendCallbackIndex::new(4_247);
+        let delivery = FrontendCallbackIndex::new(4_248);
+        assert!(matches!(
+            validate_cached_delivery_clock(
+                FrontendCallbackIndex::new(4_246),
+                delivery,
+                delivery,
+                delivery,
+                delivery,
+                normal_callbacks,
+            ),
+            Err(MainSpatialCallbackParentError::CallbackIndexMismatch)
+        ));
+        assert!(matches!(
+            validate_cached_delivery_clock(
+                frontend_index,
+                delivery,
+                FrontendCallbackIndex::new(4_247),
+                delivery,
+                delivery,
+                normal_callbacks,
+            ),
+            Err(MainSpatialCallbackParentError::CallbackIndexMismatch)
+        ));
+        assert!(matches!(
+            validate_cached_delivery_clock(
+                frontend_index,
+                FrontendCallbackIndex::new(4_251),
+                FrontendCallbackIndex::new(4_251),
+                FrontendCallbackIndex::new(4_251),
+                FrontendCallbackIndex::new(4_251),
+                normal_callbacks,
+            ),
+            Err(MainSpatialCallbackParentError::CallbackIndexMismatch)
+        ));
+    }
 }

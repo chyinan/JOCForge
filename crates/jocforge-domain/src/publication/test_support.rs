@@ -139,6 +139,9 @@ impl Flat7xAuAppendTestFixture {
     ///
     /// The frame slices are copied unchanged. This helper creates F13/F12 test receipts only; it
     /// does not parse, assemble, or modify either frame.
+    ///
+    /// # Panics
+    /// Panics if the frame lengths or CRCs, published identity, or receipt fixture are invalid.
     pub fn with_opaque_frames(
         input: Flat7xReceiptGateMetadataTestInputs<'_>,
         identity: IntegrityIdentity,
@@ -188,8 +191,10 @@ impl Flat7xAuAppendTestFixture {
             None,
             None,
         );
+        let source_index = identity.source_index;
+        let attempt_id = identity.attempt.to_string();
         let d0_integrity = synthetic_f12_receipts_for_flat7x_test(
-            identity.clone(),
+            identity,
             (20, 21),
             d0_frame_bytes,
             IntegrityPayloadEvidence::ProtectedEmdf {
@@ -212,12 +217,12 @@ impl Flat7xAuAppendTestFixture {
                 .clone(),
             7,
             metadata.receipt().transaction_id().clone(),
-            identity.source_index,
+            source_index,
             0,
         );
 
         Self {
-            attempt_id: identity.attempt.to_string(),
+            attempt_id,
             metadata,
             i0_integrity,
             d0_integrity,

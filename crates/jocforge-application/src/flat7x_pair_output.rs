@@ -736,10 +736,10 @@ impl<'a> Flat7xPairIoHandoff<'a> {
 /// I0/D0/AU extents, ordering, source identity and receipt-derived digests are checked before the
 /// one-shot proposal is returned. The resulting handoff remains production-disabled.
 #[cfg(feature = "test-support")]
-pub fn handoff_source_receipted_pair_for_io<'a>(
-    proposal: jocforge_domain::publication::Flat7xAuAppendProposal<'a>,
+pub fn handoff_source_receipted_pair_for_io(
+    proposal: jocforge_domain::publication::Flat7xAuAppendProposal<'_>,
     binding: Flat7xPairIoBinding,
-) -> Result<Flat7xPairIoHandoff<'a>, Flat7xPairIoHandoffError> {
+) -> Result<Flat7xPairIoHandoff<'_>, Flat7xPairIoHandoffError> {
     if proposal.attempt_id() != binding.attempt_id() {
         return Err(Flat7xPairIoHandoffError::AttemptMismatch);
     }
@@ -778,7 +778,9 @@ pub fn handoff_source_receipted_pair_for_io<'a>(
     }
     let target = Flat7xI0D0TargetPlan::from_au_bytes(ledger.length())
         .ok_or(Flat7xPairIoHandoffError::FrameExtentMismatch)?;
-    let expected_offset = u64::from(binding.published_au_index().value())
+    let expected_offset = binding
+        .published_au_index()
+        .value()
         .checked_mul(u64::from(target.aggregate_frame_bytes()))
         .ok_or(Flat7xPairIoHandoffError::OutputOffsetMismatch)?;
     if ledger.offset() != binding.byte_offset() || binding.byte_offset() != expected_offset {
@@ -804,12 +806,12 @@ pub fn handoff_source_receipted_pair_for_io<'a>(
     let d0_bytes = &bytes[i0_end..];
     let (i0_crc_residual, d0_crc_residual) = ledger.frame_crc_residuals();
     let (i0_digest, d0_digest) = ledger.frame_sha256();
-    let actual_i0_digest: [u8; 32] = Sha256::digest(i0_bytes).into();
-    let actual_d0_digest: [u8; 32] = Sha256::digest(d0_bytes).into();
+    let independent_digest: [u8; 32] = Sha256::digest(i0_bytes).into();
+    let dependent_digest: [u8; 32] = Sha256::digest(d0_bytes).into();
     if i0_crc_residual != 0
         || d0_crc_residual != 0
-        || &actual_i0_digest != i0_digest
-        || &actual_d0_digest != d0_digest
+        || &independent_digest != i0_digest
+        || &dependent_digest != d0_digest
     {
         return Err(Flat7xPairIoHandoffError::FrameIntegrityMismatch);
     }

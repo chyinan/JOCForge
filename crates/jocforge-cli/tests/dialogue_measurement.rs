@@ -119,7 +119,7 @@ fn speech_duration_and_explicit_dialogue_setting_select_each_frames_dialnorm() {
     let input = root.join("input.wav");
     let output = root.join("measured.ec3");
 
-    let short = synthetic_adm::synthetic_cue_samples(96_768);
+    let short = synthetic_adm::synthetic_cue_samples_with_format(96_768, false);
     fs::write(&input, speech_with_surround_tone(short, 1.0, 0.0)).unwrap();
     let short = encode(root, &[&input, &output]);
     assert_eq!(field(&short, "selection_reason="), "no_speech");
@@ -129,7 +129,7 @@ fn speech_duration_and_explicit_dialogue_setting_select_each_frames_dialnorm() {
 
     // One additional source sample starts the 64th access unit.
     let output = root.join("padded.ec3");
-    let padded = synthetic_adm::synthetic_cue_samples(96_769);
+    let padded = synthetic_adm::synthetic_cue_samples_with_format(96_769, false);
     fs::write(&input, speech_with_surround_tone(padded, 1.0, 0.0)).unwrap();
     let padded = encode(root, &[&input, &output]);
     assert_report_percentage(&padded, 53.0, 148.0);
@@ -164,7 +164,11 @@ fn leqa_and_bs1770_select_dialogue_after_a_partial_final_frame() {
     let input = root.join("input.wav");
     // One sample after 2.048 s starts the 65th access unit. A -48.16 dBFS
     // peak tone shares the speech channel while the independent surround stays active.
-    let wav = speech_with_surround_tone(synthetic_adm::synthetic_cue_samples(98_305), 1.0, 32768.0);
+    let wav = speech_with_surround_tone(
+        synthetic_adm::synthetic_cue_samples_with_format(98_305, false),
+        1.0,
+        32768.0,
+    );
     fs::write(&input, wav).unwrap();
     let k_output = root.join("weighted.ec3");
     let k_report = encode(root, &[&input, &k_output]);
@@ -225,7 +229,11 @@ fn quiet_speech_uses_programme_dialnorm_with_a_zero_percentage_threshold() {
 fn manual_dialnorm_uses_the_requested_code_without_changing_measurement() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let input = speech_with_surround_tone(synthetic_adm::synthetic_cue_samples(98_304), 1.0, 0.0);
+    let input = speech_with_surround_tone(
+        synthetic_adm::synthetic_cue_samples_with_format(98_304, false),
+        1.0,
+        0.0,
+    );
     fs::write(root.join("input.wav"), input).unwrap();
     let job = root.join("job.xml");
     let mut measured = None;

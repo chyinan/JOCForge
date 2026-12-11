@@ -948,8 +948,7 @@ pub fn stage_coefficient_fit_from_qmf(
         projection.target_object_window_words(),
         projection.carrier_window_words(),
         score_provider,
-        before.object_count,
-        before.seven_carrier_qmf.clone(),
+        before,
         Some(FitSourceLineage::from_projection(projection)),
     )
 }
@@ -982,8 +981,7 @@ pub(crate) fn stage_coefficient_fit_with_geometry_inputs(
         target_words,
         carrier_words,
         score_provider,
-        before.object_count,
-        before.seven_carrier_qmf.clone(),
+        before,
         None,
     )
 }
@@ -1017,10 +1015,10 @@ fn assemble_fit(
     target_words: &[u32],
     carrier_words: &[u32],
     score_provider: &FitScoreProvider,
-    object_count: crate::joc::JocObjectCount,
-    seven_carrier_qmf: Option<SevenCarrierQmfState>,
+    before: &CoefficientFitState,
     source_lineage: Option<FitSourceLineage>,
 ) -> Result<CoefficientFitProposal, CoefficientFittingError> {
+    let object_count = before.object_count;
     let fit_generation = geometry.after().generation();
     let representation_offset = temporal
         .before_segment()
@@ -1088,7 +1086,7 @@ fn assemble_fit(
             geometry: geometry.into_after(),
             fit_generation,
             object_count,
-            seven_carrier_qmf,
+            seven_carrier_qmf: before.seven_carrier_qmf.clone(),
         },
         #[cfg(test)]
         row_states_after,

@@ -492,7 +492,7 @@ mod tests {
     fn zero_capacity_retains_no_bits_and_reports_local_incompleteness() {
         let output = write_configuration(Configuration::selected_id11(), 0);
         assert_eq!(output.bits_written(), 0);
-        assert!(output.bytes().is_empty());
+        assert_eq!(output.bytes().len(), 0);
         assert!(!output.is_complete());
     }
 

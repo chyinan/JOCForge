@@ -221,13 +221,12 @@ fn flat7x_staging_rejects_attempt_mismatch_before_memory_write_or_file_open() {
     let staging_path = staging.staging_path();
     let mut sink = Cursor::new(Vec::new());
 
-    let failure = match staging.append_flat7x_au_to_memory_for_test(
+    let Err(failure) = staging.append_flat7x_au_to_memory_for_test(
         &binding,
         &mut sink,
         fixture.append_proposal(fixture.attempt_id()).unwrap(),
-    ) {
-        Err(failure) => failure,
-        Ok(_) => panic!("an attempt mismatch must be rejected before append"),
+    ) else {
+        panic!("an attempt mismatch must be rejected before append")
     };
 
     assert!(matches!(
@@ -237,7 +236,7 @@ fn flat7x_staging_rejects_attempt_mismatch_before_memory_write_or_file_open() {
             ..
         }
     ));
-    assert!(sink.get_ref().is_empty());
+    assert_eq!(sink.get_ref().len(), 0);
     assert!(!staging_path.exists());
 }
 
@@ -250,13 +249,12 @@ fn flat7x_staging_rejects_programme_mismatch_before_memory_write_or_file_open() 
     let staging_path = staging.staging_path();
     let mut sink = Cursor::new(Vec::new());
 
-    let failure = match staging.append_flat7x_au_to_memory_for_test(
+    let Err(failure) = staging.append_flat7x_au_to_memory_for_test(
         &binding,
         &mut sink,
         fixture.append_proposal(fixture.attempt_id()).unwrap(),
-    ) {
-        Err(failure) => failure,
-        Ok(_) => panic!("a programme mismatch must be rejected before append"),
+    ) else {
+        panic!("a programme mismatch must be rejected before append")
     };
 
     assert!(matches!(
@@ -266,7 +264,7 @@ fn flat7x_staging_rejects_programme_mismatch_before_memory_write_or_file_open() 
             ..
         }
     ));
-    assert!(sink.get_ref().is_empty());
+    assert_eq!(sink.get_ref().len(), 0);
     assert!(!staging_path.exists());
 }
 

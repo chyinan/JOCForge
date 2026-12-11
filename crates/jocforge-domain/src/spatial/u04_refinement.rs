@@ -124,11 +124,10 @@ pub(crate) fn produce_u04_refinement(
         .collect::<Vec<_>>();
 
     let mut source_weight_u32 = Vec::with_capacity(source_count);
-    for source in 0..source_count {
+    for (source, _) in candidates.candidate_ids.iter().enumerate() {
         let mut total = 0_u32;
-        for band in 0..FEATURE_BANDS {
-            let powered = pow32(candidates.feature_u32[band][source], POWER_EXPONENT_WORD)
-                .map_err(map_selector_error)?;
+        for band in &candidates.feature_u32 {
+            let powered = pow32(band[source], POWER_EXPONENT_WORD).map_err(map_selector_error)?;
             total = add32(total, powered)?;
         }
         source_weight_u32.push(total);
@@ -506,8 +505,8 @@ mod tests {
         let attrs = vec![0x0b00; ids.len()];
         let mut candidates = candidate_input(&ids, &positions, &attrs);
         for (ordinal, id) in ids.iter().copied().enumerate() {
-            for band in 0..FEATURE_BANDS {
-                candidates.feature_u32[band][ordinal] = if band <= ordinal {
+            for (band, features) in candidates.feature_u32.iter_mut().enumerate() {
+                features[ordinal] = if band <= ordinal {
                     1.0_f32.to_bits()
                 } else {
                     0

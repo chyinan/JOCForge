@@ -1163,7 +1163,7 @@ mod tests {
         assert_eq!(
             canonical
                 .iter()
-                .map(|receipt| receipt.owner_id())
+                .map(jocforge_application::independent_meter_callback::GtcOwnerReceipt::owner_id)
                 .collect::<Vec<_>>(),
             OWNER_ORDER,
         );

@@ -194,7 +194,7 @@ fn target_ci16_bytes_are_written_as_the_required_two_byte_addbsi() {
     assert!(!read_bit(&bytes, 68), "official target mixmdate is absent");
     assert!(!read_bit(&bytes, 69), "official target infomdate is absent");
     let addbsi_start = end - 23;
-    assert_eq!(read_bit(&bytes, addbsi_start), true);
+    assert!(read_bit(&bytes, addbsi_start));
     assert_eq!(read_unsigned(&bytes, addbsi_start + 1, 6), 1);
     assert_eq!(read_unsigned(&bytes, addbsi_start + 7, 8), 0x01);
     assert_eq!(read_unsigned(&bytes, addbsi_start + 15, 8), 0x10);

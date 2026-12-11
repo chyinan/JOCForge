@@ -20,11 +20,7 @@ pub fn synthetic_cue_with_extensible_fmt(duration_ms: usize, extensible: bool) -
     synthetic_cue_samples_with_format(duration_ms * 48, extensible)
 }
 
-pub fn synthetic_cue_samples(samples: usize) -> Vec<u8> {
-    synthetic_cue_samples_with_format(samples, false)
-}
-
-fn synthetic_cue_samples_with_format(samples: usize, extensible: bool) -> Vec<u8> {
+pub fn synthetic_cue_samples_with_format(samples: usize, extensible: bool) -> Vec<u8> {
     assert!(samples < 60 * 48_000);
     let units = (samples * 25 + 6) / 12;
     let duration = format!("00:00:{:02}.{:05}", units / 100_000, units % 100_000);

@@ -1858,7 +1858,7 @@ fn dynamic_f01e_owner_installs_36_and_38_rows_and_keeps_three_meter_drains() {
 
         if channels == 38 {
             let fixed_provider = provider
-                .for_admitted_adm_input(&prepared.configuration(), prepared.graph().graph())
+                .for_admitted_adm_input(prepared.configuration(), prepared.graph().graph())
                 .unwrap();
             let fixed_machine = FrontendControlMachine::from_provider(
                 fixed_provider,

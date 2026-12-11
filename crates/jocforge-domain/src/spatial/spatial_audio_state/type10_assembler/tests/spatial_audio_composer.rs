@@ -386,7 +386,7 @@ fn compose_full_parent_source() -> ComposedSourceFixture {
                 assert_eq!(bodies.bodies().id2.as_ref().unwrap().bytes.len(), 3);
                 let id14 = bodies.bodies().id14.as_ref().unwrap();
                 assert_eq!(id14.writer_generation, projection.source_index());
-                assert!(!id14.bytes.is_empty());
+                assert_ne!(id14.bytes.len(), 0);
             }
         }
         context.spatial_audio.admit_staged_for_test(staged);

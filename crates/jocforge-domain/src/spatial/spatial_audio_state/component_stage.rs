@@ -1358,11 +1358,10 @@ fn apply_source_ring(
     }
     let mut component_output = vec![finite_constant(0.0)?; COMPONENT_WORDS].into_boxed_slice();
     let mut next_ring = Vec::with_capacity(COMPONENT_ROW_COUNT);
-    for row in 0..COMPONENT_ROW_COUNT {
+    for (row, ring) in before.source_ring_rows.iter().enumerate() {
         let row_offset = row * FRAME_SAMPLES;
         for sample in 0..RING_SAMPLES {
-            component_output[row_offset + sample] =
-                raw_finite_at(&before.source_ring_rows[row], sample)?;
+            component_output[row_offset + sample] = raw_finite_at(ring, sample)?;
         }
         component_output[row_offset + RING_SAMPLES..row_offset + FRAME_SAMPLES]
             .copy_from_slice(&filtered[row_offset..row_offset + BLOCK_SAMPLES]);

@@ -909,7 +909,7 @@ fn capture_flat7x_candidate_inner(
                 "Flat7x candidate path must be a new `.candidate.ec3` file".to_owned(),
             ));
         }
-        return write_flat7x_candidate_stage_file(candidate_path, proposal);
+        write_flat7x_candidate_stage_file(candidate_path, proposal)
     }
 
     #[cfg(target_arch = "wasm32")]

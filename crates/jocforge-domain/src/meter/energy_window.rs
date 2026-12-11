@@ -102,9 +102,8 @@ impl EnergyWindowState {
             {
                 return Err(EnergyWindowError::StateInvalid);
             }
-            for stage in 0..STAGE_COUNT {
-                for lane in 0..SIMD_LANES {
-                    let word = self.k_state_words[channel][stage][lane];
+            for stage in &self.k_state_words[channel] {
+                for (lane, &word) in stage.iter().enumerate() {
                     let value = f32::from_bits(word);
                     let lower = f32::from_bits(parameters.lower_words[lane]);
                     let upper = f32::from_bits(parameters.upper_words[lane]);

@@ -238,7 +238,7 @@ fn information_and_addbsi_rejections_leave_bytes_and_cursor_unchanged() {
         assert_rejected_unchanged(
             false,
             None,
-            Some(vec![0x5a; length]),
+            Some(&vec![0x5a; length]),
             Flat7xD0InfoAddbsiError::AddbsiLengthOutOfRange { bytes: length },
         );
     }
@@ -345,7 +345,7 @@ fn insufficient_suffix_capacity_is_rejected_atomically() {
 fn assert_rejected_unchanged(
     infomdate: bool,
     information: Option<Flat7xD0InformationMetadata>,
-    addbsi: Option<Vec<u8>>,
+    addbsi: Option<&[u8]>,
     expected_error: Flat7xD0InfoAddbsiError,
 ) {
     let mut bytes = vec![0x5a_u8; 80];
@@ -359,7 +359,7 @@ fn assert_rejected_unchanged(
             Flat7xI0D0TargetPlan::approved_contract(),
             infomdate,
             information,
-            addbsi.as_deref(),
+            addbsi,
         )
         .unwrap_err();
         cursor = writer.cursor();

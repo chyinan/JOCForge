@@ -100,8 +100,8 @@ fn zero_active_destinations_still_validate_and_compute_all_fifteen_contexts() {
 
     let projection = project(&geometry, &installation).unwrap();
     assert_eq!(projection.compact_target_count(), 0);
-    assert!(projection.destinations().is_empty());
-    assert!(projection.compact_target_xyz_u32().is_empty());
+    assert_eq!(projection.destinations().len(), 0);
+    assert_eq!(projection.compact_target_xyz_u32().len(), 0);
     assert_eq!(projection.compact_context_u32().len(), TARGET_SLOT_COUNT);
     assert!(
         projection

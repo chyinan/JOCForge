@@ -229,8 +229,8 @@ pub fn encode_adm_bytes(adm: &[u8]) -> Result<Vec<u8>, EncodeRequestError> {
         std::fs::write(&input, adm)
             .map_err(|error| EncodeRequestError::SourcePipeline(error.to_string()))?;
         run(&input, &output)?;
-        return std::fs::read(&output)
-            .map_err(|error| EncodeRequestError::SourcePipeline(error.to_string()));
+        std::fs::read(&output)
+            .map_err(|error| EncodeRequestError::SourcePipeline(error.to_string()))
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -321,19 +321,19 @@ pub fn encode_browser_request(
         ),
         None => None,
     };
-    let product = run_worker_with_object_count(
-        Path::new("/jocforge-browser/input.wav"),
-        Path::new("memory://output.ec3"),
-        Some(rate),
-        job_xml,
-        (layout, EmdfCarriageProfile::DeployedCompat),
-        None,
-        &std::sync::atomic::AtomicBool::new(false),
+    let product = run_encode_worker(EncodeWorkerRequest {
+        input_path: Path::new("/jocforge-browser/input.wav"),
+        output_path: Path::new("memory://output.ec3"),
+        codec_rate: Some(rate),
+        authored_job_xml: job_xml,
+        structure: (layout, EmdfCarriageProfile::DeployedCompat),
+        progress: None,
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
         topology,
-        objects,
+        object_count: objects,
         surround_ex,
         resource,
-    )?;
+    })?;
     match product {
         RunProduct::Bytes(bytes) => Ok(bytes),
         RunProduct::Published => Err(EncodeRequestError::SourcePipeline(
@@ -1091,19 +1091,19 @@ pub fn encode_staged_file_with_structure(
         timing,
         options,
     );
-    run_worker_with_object_count(
-        &input,
-        &output,
-        Some(rate),
-        Some(xml.into_bytes()),
-        (layout, signalling),
-        Some(progress),
+    run_encode_worker(EncodeWorkerRequest {
+        input_path: &input,
+        output_path: &output,
+        codec_rate: Some(rate),
+        authored_job_xml: Some(xml.into_bytes()),
+        structure: (layout, signalling),
+        progress: Some(progress),
         cancelled,
         topology,
-        options.joc_objects,
-        options.surround_ex,
-        None,
-    )
+        object_count: options.joc_objects,
+        surround_ex: options.surround_ex,
+        resource: None,
+    })
     .map(|_| ())
 }
 
@@ -1116,7 +1116,7 @@ fn run_worker_with_progress(
     progress: Option<EventObserver<'_>>,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<(), EncodeRequestError> {
-    run_worker_with_topology(
+    run_encode_worker(EncodeWorkerRequest {
         input_path,
         output_path,
         codec_rate,
@@ -1124,8 +1124,12 @@ fn run_worker_with_progress(
         structure,
         progress,
         cancelled,
-        None,
-    )
+        topology: None,
+        object_count: JocObjectCount::Fifteen,
+        surround_ex: 1,
+        resource: None,
+    })
+    .map(|_| ())
 }
 
 pub fn encode_substream_layout(
@@ -1137,16 +1141,20 @@ pub fn encode_substream_layout(
     topology: SubstreamPlan,
 ) -> Result<(), EncodeRequestError> {
     resolve_encode_request_route(rate, layout)?;
-    run_worker_with_topology(
-        input,
-        output,
-        Some(rate),
-        None,
-        (layout, signalling),
-        None,
-        &std::sync::atomic::AtomicBool::new(false),
-        Some(topology),
-    )
+    run_encode_worker(EncodeWorkerRequest {
+        input_path: input,
+        output_path: output,
+        codec_rate: Some(rate),
+        authored_job_xml: None,
+        structure: (layout, signalling),
+        progress: None,
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+        topology: Some(topology),
+        object_count: JocObjectCount::Fifteen,
+        surround_ex: 1,
+        resource: None,
+    })
+    .map(|_| ())
 }
 
 pub fn encode_xml_substream_layout(
@@ -1170,16 +1178,20 @@ pub fn encode_xml_substream_layout(
         );
     }
     let request = resolve_job_xml_request(path, topology.cmaf_rate().is_some())?;
-    run_worker_with_topology(
-        &request.input_path,
-        &request.output_path,
-        None,
-        Some(request.job_xml),
-        (layout, signalling),
-        None,
-        &std::sync::atomic::AtomicBool::new(false),
-        Some(topology),
-    )
+    run_encode_worker(EncodeWorkerRequest {
+        input_path: &request.input_path,
+        output_path: &request.output_path,
+        codec_rate: None,
+        authored_job_xml: Some(request.job_xml),
+        structure: (layout, signalling),
+        progress: None,
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+        topology: Some(topology),
+        object_count: JocObjectCount::Fifteen,
+        surround_ex: 1,
+        resource: None,
+    })
+    .map(|_| ())
 }
 
 pub use jocforge_application::spatial_callback::JocObjectCount;
@@ -1236,97 +1248,47 @@ pub fn encode_native_with_ex(
     surround_ex: u8,
 ) -> Result<(), EncodeRequestError> {
     resolve_encode_request_route(rate, layout)?;
-    run_worker_with_object_count(
-        input,
-        output,
-        Some(rate),
-        None,
-        (layout, signalling),
-        None,
-        &std::sync::atomic::AtomicBool::new(false),
-        None,
+    run_encode_worker(EncodeWorkerRequest {
+        input_path: input,
+        output_path: output,
+        codec_rate: Some(rate),
+        authored_job_xml: None,
+        structure: (layout, signalling),
+        progress: None,
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+        topology: None,
         object_count,
         surround_ex,
-        None,
-    )
+        resource: None,
+    })
     .map(|_| ())
 }
 
-fn run_worker_with_topology(
-    input_path: &Path,
-    output_path: &Path,
+struct EncodeWorkerRequest<'a> {
+    input_path: &'a Path,
+    output_path: &'a Path,
     codec_rate: Option<CodecRateProfile>,
     authored_job_xml: Option<Vec<u8>>,
     structure: (JocReconstructionLayout, EmdfCarriageProfile),
-    progress: Option<EventObserver<'_>>,
-    cancelled: &std::sync::atomic::AtomicBool,
-    topology: Option<SubstreamPlan>,
-) -> Result<(), EncodeRequestError> {
-    run_worker_with_object_count(
-        input_path,
-        output_path,
-        codec_rate,
-        authored_job_xml,
-        structure,
-        progress,
-        cancelled,
-        topology,
-        JocObjectCount::Fifteen,
-        1,
-        None,
-    )
-    .map(|_| ())
-}
-
-fn run_worker_with_object_count(
-    input_path: &Path,
-    output_path: &Path,
-    codec_rate: Option<CodecRateProfile>,
-    authored_job_xml: Option<Vec<u8>>,
-    structure: (JocReconstructionLayout, EmdfCarriageProfile),
-    progress: Option<EventObserver<'_>>,
-    cancelled: &std::sync::atomic::AtomicBool,
+    progress: Option<EventObserver<'a>>,
+    cancelled: &'a std::sync::atomic::AtomicBool,
     topology: Option<SubstreamPlan>,
     object_count: JocObjectCount,
     surround_ex: u8,
     resource: Option<std::sync::Arc<[u8]>>,
-) -> Result<RunProduct, EncodeRequestError> {
+}
+
+fn run_encode_worker(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeRequestError> {
     #[cfg(target_arch = "wasm32")]
     {
-        return run_inner(
-            input_path,
-            output_path,
-            codec_rate,
-            authored_job_xml,
-            structure,
-            progress,
-            cancelled,
-            topology,
-            object_count,
-            surround_ex,
-            resource,
-        );
+        return run_inner(request);
     }
     #[cfg(not(target_arch = "wasm32"))]
     thread::scope(|scope| {
         let worker = thread::Builder::new()
             .name("jocforge-encode-request".to_owned())
             .stack_size(ENCODE_REQUEST_STACK_BYTES)
-            .spawn_scoped(scope, move || {
-                run_inner(
-                    input_path,
-                    output_path,
-                    codec_rate,
-                    authored_job_xml,
-                    structure,
-                    progress,
-                    cancelled,
-                    topology,
-                    object_count,
-                    surround_ex,
-                    resource,
-                )
-            })
+            .spawn_scoped(scope, move || run_inner(request))
             .map_err(|_| EncodeRequestError::WorkerUnavailable)?;
         worker
             .join()
@@ -1375,21 +1337,22 @@ fn validate_signalling(
     }
 }
 
-fn run_inner(
-    input_path: &Path,
-    output_path: &Path,
-    codec_rate_override: Option<CodecRateProfile>,
-    authored_job_xml: Option<Vec<u8>>,
-    structure: (JocReconstructionLayout, EmdfCarriageProfile),
-    progress: Option<EventObserver<'_>>,
-    cancelled: &std::sync::atomic::AtomicBool,
-    topology: Option<SubstreamPlan>,
-    object_count: JocObjectCount,
-    surround_ex: u8,
-    resource: Option<std::sync::Arc<[u8]>>,
-) -> Result<RunProduct, EncodeRequestError> {
-    let (joc_layout, signalling) = structure;
+fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeRequestError> {
     use jocforge_application::flat7x_pair_source::SurroundExMode;
+    let EncodeWorkerRequest {
+        input_path,
+        output_path,
+        codec_rate: codec_rate_override,
+        authored_job_xml,
+        structure,
+        progress,
+        cancelled,
+        topology,
+        object_count,
+        surround_ex,
+        resource,
+    } = request;
+    let (joc_layout, signalling) = structure;
     let surround_ex = match surround_ex {
         1 => SurroundExMode::NotEncoded,
         0 | 2 if joc_layout != JocReconstructionLayout::Flat7x || topology.is_some() => {
@@ -2365,8 +2328,6 @@ fn run_inner(
     };
     #[cfg(not(target_arch = "wasm32"))]
     let product = RunProduct::Published;
-    #[cfg(not(target_arch = "wasm32"))]
-    let product = RunProduct::Published;
     Ok(product)
 }
 
@@ -2385,7 +2346,7 @@ type SpatialFrameResult = Result<SpatialFrameAdvance, EncodeRequestError>;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn send_spatial_frames(
-    ready: std::sync::mpsc::SyncSender<SpatialFrameResult>,
+    ready: &std::sync::mpsc::SyncSender<SpatialFrameResult>,
     total: u64,
     cancelled: &std::sync::atomic::AtomicBool,
     mut next: impl FnMut(u64) -> SpatialFrameResult,
@@ -2436,7 +2397,7 @@ impl SpatialFrameProducer<'_> {
                     .name("jocforge-spatial-frames".into())
                     .stack_size(ENCODE_REQUEST_STACK_BYTES)
                     .spawn_scoped(scope, move || {
-                        send_spatial_frames(ready, total, cancelled, |index| self.next(index));
+                        send_spatial_frames(&ready, total, cancelled, |index| self.next(index));
                     })
                     .map_err(|_| EncodeRequestError::WorkerUnavailable)?;
                 let mut take = |_index: u64| {
@@ -2448,7 +2409,6 @@ impl SpatialFrameProducer<'_> {
                 let result = consume(&mut take, total);
                 // Release the receiver before joining: a producer blocked in `send` only wakes when
                 // the channel disconnects, and joining first deadlocked every failed composed run.
-                drop(take);
                 drop(frames);
                 worker
                     .join()
@@ -2982,7 +2942,7 @@ mod tests {
 
         let (ready, frames) = sync_channel(1);
         let worker = std::thread::spawn(move || {
-            super::send_spatial_frames(ready, 2, &AtomicBool::new(true), |_| {
+            super::send_spatial_frames(&ready, 2, &AtomicBool::new(true), |_| {
                 panic!("a cancelled producer must not start another spatial frame")
             });
         });

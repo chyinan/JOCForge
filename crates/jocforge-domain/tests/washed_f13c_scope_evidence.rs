@@ -396,8 +396,8 @@ fn production_cold_roots_remain_scoped_with_r20_capacity_caveat_recorded() {
         queues.iter().find(|queue| queue["role"] == "ID2").unwrap()["capacity_bytes"],
         8
     );
-    assert!(normal["mismatches"].as_array().unwrap().is_empty());
-    assert!(optimized["mismatches"].as_array().unwrap().is_empty());
+    assert_eq!(normal["mismatches"].as_array().unwrap().len(), 0);
+    assert_eq!(optimized["mismatches"].as_array().unwrap().len(), 0);
     assert_eq!(normal["queue_constructs_per_mode"], 5);
     assert_eq!(normal["frontend_calls"], 6);
     assert_eq!(normal["parent_boundary_replays"], 6);
@@ -469,8 +469,8 @@ fn native_id11_queue_capacity_and_approved_api_policy_remain_distinct() {
         "Proposal to Wash only; approved files unchanged."
     );
     assert_eq!(normal["cases"], 18);
-    assert!(normal["mismatches"].as_array().unwrap().is_empty());
-    assert!(optimized["mismatches"].as_array().unwrap().is_empty());
+    assert_eq!(normal["mismatches"].as_array().unwrap().len(), 0);
+    assert_eq!(optimized["mismatches"].as_array().unwrap().len(), 0);
     assert_eq!(normal["approved160_policy_implemented_or_changed"], false);
     assert_eq!(
         wash["conclusions"]["approved_public_ID11_limit"],
@@ -514,11 +514,12 @@ fn id14_semantic_reader_is_not_required_on_the_recovered_selected_outgoing_path(
         "NOT_APPLICABLE_NO_SEMANTIC_READER_IN_RECOVERED_PATH"
     );
     assert_eq!(path["native_id14_reader_invocations"], 0);
-    assert!(
+    assert_eq!(
         path["native_id14_malformed_vectors"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     assert_eq!(
         path["ingress_dispatch"]["ID14"],
@@ -580,8 +581,8 @@ fn sampled_natural_type11_lengths_support_but_do_not_universalize_the_160_byte_p
     assert_eq!(native["ID11_queue_capacity_bytes"][0], 2_103);
     assert_eq!(normal["model_outputs"], 4_249);
     assert_eq!(normal["native_natural_outputs"], 69);
-    assert!(normal["mismatches"].as_array().unwrap().is_empty());
-    assert!(optimized["mismatches"].as_array().unwrap().is_empty());
+    assert_eq!(normal["mismatches"].as_array().unwrap().len(), 0);
+    assert_eq!(optimized["mismatches"].as_array().unwrap().len(), 0);
     assert_eq!(
         normal["standalone_checker_regenerates_payload_bytes"],
         false

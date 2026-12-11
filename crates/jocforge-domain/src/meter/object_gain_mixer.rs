@@ -678,7 +678,7 @@ mod tests {
             "ef115a0e0c15cdc41958ca46b5b14b456115f4baec5e3ca68599d2a8f435e3b8",
             "abd8fc4ae3e13c5a461bd535e93e037f8550e640caa92f313f2e8d8663d69e36",
         );
-        assert!(staged.proof().is_empty());
+        assert_eq!(staged.proof().len(), 0);
 
         let staged = stage_one(
             &[row_with_target(&[
@@ -762,7 +762,7 @@ mod tests {
             "ef115a0e0c15cdc41958ca46b5b14b456115f4baec5e3ca68599d2a8f435e3b8",
             "dfd4d481a84b148aca83b7d8f39ef8716ce0b5f71a8d4b7fd312e828827b51b6",
         );
-        assert!(warm_staged.proof().is_empty());
+        assert_eq!(warm_staged.proof().len(), 0);
     }
 
     #[test]
@@ -1001,7 +1001,7 @@ mod tests {
                 .flatten()
                 .all(|sample| sample.to_bits() == 0)
         );
-        assert!(empty.rows_after().is_empty());
-        assert!(empty.proof().is_empty());
+        assert_eq!(empty.rows_after().len(), 0);
+        assert_eq!(empty.proof().len(), 0);
     }
 }

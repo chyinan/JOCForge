@@ -862,7 +862,7 @@ mod flat7x_rows_route_tests {
         );
         assert_eq!(provenance.object_count().value(), 15);
         let id14_body = &after.id14_body().body().bytes;
-        assert!(!id14_body.is_empty());
+        assert_ne!(id14_body.len(), 0);
         assert_eq!(read_bits(id14_body, 0, 3), 1); // serialized Flat7x selector
         assert_eq!(read_bits(id14_body, 3, 6), 14); // serialized object_count - 1
     }

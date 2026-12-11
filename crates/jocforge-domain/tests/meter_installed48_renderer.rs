@@ -56,7 +56,7 @@ fn source_axis(
     let ids = source_map
         .rows()
         .iter()
-        .map(|row| row.source_index())
+        .map(jocforge_domain::spatial::installed48_source_map::Installed48SourceRow::source_index)
         .collect::<Vec<_>>();
     Arc::new(
         SourceAxisBinding::new(
@@ -99,7 +99,7 @@ fn cold_zero_input_produces_one_noncommitting_postwindow_frame() {
         .unwrap();
     let (activity_output, next_activity_state, membership_route) = activity_proposal.into_parts();
     assert_eq!(activity_output.quiet_regular_rows(), &[1; 37]);
-    assert!(membership_route.contributions().is_empty());
+    assert_eq!(membership_route.contributions(), []);
 
     let source_sha256 = *source_map.source_binding().source_receipt_sha256();
     let axis = source_axis(&source_map, source_sha256, MeterCallbackIndex::new(0));

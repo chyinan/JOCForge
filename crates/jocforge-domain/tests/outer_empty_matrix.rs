@@ -89,7 +89,7 @@ fn empty_target_matrix_skips_all_solver_calls_without_reading_other_inputs() {
         .collect::<Vec<_>>();
 
     let result = empty_target_matrix(0, &source_order).unwrap();
-    assert!(result.matrix_u32().is_empty());
+    assert_eq!(result.matrix_u32().len(), 0);
     assert_eq!(result.shape(), [0, 48]);
     assert_eq!(result.solver_calls(), 0);
     assert!(result.empty_targets_skipped());

@@ -84,7 +84,7 @@ impl SubstreamPlan {
             0
         };
         let max = if extra == 0 { 5 } else { 6 };
-        let min = if extra == 0 { 0 } else { 1 };
+        let min = u8::from(extra != 0);
         if count == 0 && matches!(lfe, LfeOwner::Dependent | LfeOwner::ReplaceIndependent) {
             return Err("dependent LFE requires at least one dependent substream".into());
         }
@@ -182,6 +182,7 @@ impl SubstreamPlan {
         Ok(self)
     }
 
+    #[must_use]
     pub fn with_partition(mut self, partition: BlockPartition) -> Self {
         self.partition = partition;
         self

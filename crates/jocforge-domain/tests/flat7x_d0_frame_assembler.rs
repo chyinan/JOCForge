@@ -24,11 +24,7 @@ use jocforge_domain::{
     },
     integrity::crc16::eac3_crc16,
     profile::Flat7xI0D0TargetPlan,
-    profile::Flat7xSourceGeneration,
-    timeline::{
-        CodecSourceIndex, FrontendCallbackIndex, JocDispatchIndex, JocGeneratedWriterIndex,
-        PublishedAuIndex,
-    },
+    timeline::{CodecSourceIndex, FrontendCallbackIndex, JocGeneratedWriterIndex},
     transaction::{AttemptId, CallbackLineageIdentity, CallbackTransactionId, ProgrammeId},
 };
 use serde_json::Value;
@@ -729,12 +725,7 @@ fn assembler_errors_leave_caller_bytes_and_cursor_unchanged() {
     let mut short_lengths = lengths;
     short_lengths[5] -= 1;
     assert_rejected_unchanged(
-        &data,
-        short_lengths,
-        [0; 6],
-        4096,
-        &one_field,
-        2,
+        &frame_input(&data, short_lengths, [0; 6], 4096, &one_field, 2),
         4096,
         0,
         Flat7xD0FrameAssemblyError::FrameSpanMismatch {
@@ -744,12 +735,7 @@ fn assembler_errors_leave_caller_bytes_and_cursor_unchanged() {
     );
 
     assert_rejected_unchanged(
-        &data,
-        lengths,
-        [0; 6],
-        4096,
-        &[],
-        2,
+        &frame_input(&data, lengths, [0; 6], 4096, &[], 2),
         4096,
         0,
         Flat7xD0FrameAssemblyError::BlockTwoMissing,
@@ -757,24 +743,14 @@ fn assembler_errors_leave_caller_bytes_and_cursor_unchanged() {
 
     let duplicate_fields = [field.clone(), field];
     assert_rejected_unchanged(
-        &data,
-        lengths,
-        [0; 6],
-        4096,
-        &duplicate_fields,
-        2,
+        &frame_input(&data, lengths, [0; 6], 4096, &duplicate_fields, 2),
         4096,
         0,
         Flat7xD0FrameAssemblyError::DuplicateBlockTwoSkipFields,
     );
 
     assert_rejected_unchanged(
-        &data,
-        lengths,
-        [0; 6],
-        4096,
-        &one_field,
-        1,
+        &frame_input(&data, lengths, [0; 6], 4096, &one_field, 1),
         4096,
         0,
         Flat7xD0FrameAssemblyError::BlockTwoAtWrongIndex { actual: 1 },
@@ -788,12 +764,14 @@ fn assembler_errors_leave_caller_bytes_and_cursor_unchanged() {
     )
     .unwrap()];
     assert_rejected_unchanged(
-        &too_large_container_data,
-        lengths,
-        [0; 6],
-        4096,
-        &oversized_field,
-        2,
+        &frame_input(
+            &too_large_container_data,
+            lengths,
+            [0; 6],
+            4096,
+            &oversized_field,
+            2,
+        ),
         4096,
         0,
         Flat7xD0FrameAssemblyError::Layout(D0SixBlockLayoutError::SkipField(
@@ -802,12 +780,7 @@ fn assembler_errors_leave_caller_bytes_and_cursor_unchanged() {
     );
 
     assert_rejected_unchanged(
-        &data,
-        lengths,
-        [0, 0, 0, 0, 0, 4],
-        4096,
-        &one_field,
-        2,
+        &frame_input(&data, lengths, [0, 0, 0, 0, 0, 4], 4096, &one_field, 2),
         4096,
         0,
         Flat7xD0FrameAssemblyError::SourceSpanOutOfBounds {
@@ -823,12 +796,7 @@ fn assembler_errors_leave_caller_bytes_and_cursor_unchanged() {
     )
     .unwrap()];
     assert_rejected_unchanged(
-        &data,
-        lengths,
-        [0; 6],
-        4095,
-        &wrong_insertion,
-        2,
+        &frame_input(&data, lengths, [0; 6], 4095, &wrong_insertion, 2),
         4096,
         0,
         Flat7xD0FrameAssemblyError::BlockTwoInsertionPointMismatch {
@@ -838,12 +806,7 @@ fn assembler_errors_leave_caller_bytes_and_cursor_unchanged() {
     );
 
     assert_rejected_unchanged(
-        &data,
-        lengths,
-        [0; 6],
-        4096,
-        &one_field,
-        2,
+        &frame_input(&data, lengths, [0; 6], 4096, &one_field, 2),
         4095,
         0,
         Flat7xD0FrameAssemblyError::BitWriter(
@@ -852,12 +815,7 @@ fn assembler_errors_leave_caller_bytes_and_cursor_unchanged() {
     );
 
     assert_rejected_unchanged(
-        &data,
-        lengths,
-        [0; 6],
-        4096,
-        &one_field,
-        2,
+        &frame_input(&data, lengths, [0; 6], 4096, &one_field, 2),
         4096,
         1,
         Flat7xD0FrameAssemblyError::CursorMismatch { actual: 1 },
@@ -865,24 +823,11 @@ fn assembler_errors_leave_caller_bytes_and_cursor_unchanged() {
 }
 
 fn assert_rejected_unchanged(
-    data: &SyntheticFrameData,
-    lengths: [u32; 6],
-    source_starts: [u32; 6],
-    insertion_offset: u32,
-    skip_fields: &[D0Block2SkipFieldInput<'_>],
-    block_two_at_index: usize,
+    input: &Flat7xD0FrameBitInput<'_>,
     output_bytes: usize,
     start_cursor: u32,
     expected_error: Flat7xD0FrameAssemblyError,
 ) {
-    let input = frame_input(
-        data,
-        lengths,
-        source_starts,
-        insertion_offset,
-        skip_fields,
-        block_two_at_index,
-    );
     let mut output = vec![0x5a; output_bytes];
     let original = output.clone();
     let result;
@@ -893,7 +838,7 @@ fn assert_rejected_unchanged(
         result = assemble_flat7x_d0_frame_bits(
             Flat7xI0D0TargetPlan::approved_contract(),
             baseline_bsi_structure(),
-            input,
+            *input,
             &mut writer,
         );
         cursor = writer.cursor().bit_offset();

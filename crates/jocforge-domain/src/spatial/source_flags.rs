@@ -1329,7 +1329,7 @@ impl CurrentHostPcm {
             .into_boxed_slice();
         let mut canonical = Vec::with_capacity(rows.len() * FRAME_SAMPLES * 4);
         for row in &rows {
-            for value in row.iter() {
+            for value in row {
                 canonical.extend_from_slice(&value.to_bits().to_le_bytes());
             }
         }

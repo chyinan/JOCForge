@@ -199,11 +199,12 @@ fn selected_profile_gate_is_zero_and_other_profiles_are_not_admitted() {
 
 #[test]
 fn primary_scan_admits_zero_through_253_and_lfe_is_exactly_seven() {
-    assert!(
+    assert_eq!(
         clip_primary_coefficients(&[])
             .unwrap()
             .raw_exponents()
-            .is_empty()
+            .len(),
+        0
     );
     assert_eq!(
         clip_primary_coefficients(&[0; 253])

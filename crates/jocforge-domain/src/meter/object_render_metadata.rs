@@ -790,7 +790,7 @@ impl SecondaryGeometry {
         }
         Ok(Self {
             rows,
-            trim: Default::default(),
+            trim: crate::frontend::job_configuration::SurroundHeightTrim::default(),
         })
     }
 

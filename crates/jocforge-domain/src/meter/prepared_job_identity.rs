@@ -146,6 +146,7 @@ impl NormalizedJobConfigurationIdentity {
         self.job_xml_sha256
     }
 
+    #[must_use]
     pub const fn with_custom_dialnorm(mut self, level: Option<CustomDialnorm>) -> Self {
         self.custom_dialnorm = level;
         self

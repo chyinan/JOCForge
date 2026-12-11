@@ -472,7 +472,7 @@ fn callback_point_response_consumes_the_typed_source_snapshot_and_gate_union() {
     );
     assert_eq!(response.transaction_id(), source_geometry.transaction_id());
     assert_eq!(response.candidate_ids(), [11]);
-    assert!(response.processing_ids().is_empty());
+    assert_eq!(response.processing_ids().len(), 0);
     assert_eq!(response.response_source_ids(), [CodecSourceIndex::new(11)]);
     assert_eq!(response.columns().len(), 1);
     assert_eq!(response.candidate_feature_width_f32_bits(), [0]);

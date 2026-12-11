@@ -185,7 +185,7 @@ fn track_boxes(dec3: &[u8], samples: Option<(u32, u32, u64)>) -> (Vec<u8>, Vec<u
         &[1_u32.to_be_bytes().as_slice(), &entry].concat(),
     );
     let stbl = if let Some((count, size, offset)) = samples {
-        let stts = bmff_full_box(
+        let time_to_sample = bmff_full_box(
             *b"stts",
             0,
             &[
@@ -195,7 +195,7 @@ fn track_boxes(dec3: &[u8], samples: Option<(u32, u32, u64)>) -> (Vec<u8>, Vec<u
             ]
             .concat(),
         );
-        let stsc = bmff_full_box(
+        let sample_to_chunk = bmff_full_box(
             *b"stsc",
             0,
             &[
@@ -206,7 +206,7 @@ fn track_boxes(dec3: &[u8], samples: Option<(u32, u32, u64)>) -> (Vec<u8>, Vec<u
             ]
             .concat(),
         );
-        let stsz = bmff_full_box(
+        let sample_size = bmff_full_box(
             *b"stsz",
             0,
             &[size.to_be_bytes(), count.to_be_bytes()].concat(),
@@ -216,7 +216,10 @@ fn track_boxes(dec3: &[u8], samples: Option<(u32, u32, u64)>) -> (Vec<u8>, Vec<u
             0,
             &[1u32.to_be_bytes().as_slice(), &offset.to_be_bytes()].concat(),
         );
-        bmff_box(*b"stbl", &[stsd, stts, stsc, stsz, co64].concat())
+        bmff_box(
+            *b"stbl",
+            &[stsd, time_to_sample, sample_to_chunk, sample_size, co64].concat(),
+        )
     } else {
         bmff_box(
             *b"stbl",

@@ -1811,12 +1811,12 @@ impl MetadataOwner {
                 wrapper_configuration["payloads"][id]["codec_data_present"] = Value::Bool(true);
             }
         }
-        let wrapper_config_sha256 = if wrapper_profile != MetadataWrapperProfile::Selected {
+        let wrapper_config_sha256 = if wrapper_profile == MetadataWrapperProfile::Selected {
+            provider.wrapper_config_sha256.clone()
+        } else {
             let canonical = serde_json::to_vec(&wrapper_configuration)
                 .map_err(|_| MetadataOwnerError::WrapperIdentity)?;
             sha256_hex(&canonical)
-        } else {
-            provider.wrapper_config_sha256.clone()
         };
         let provider_sha256 = provider.provider_sha256;
         let mut state = MetadataState::cold(provider_sha256);

@@ -89,7 +89,7 @@ fn selected_output_projection_uses_the_admitted_rate_and_frame_extent() {
         let projection =
             super::SelectedOutputProviderProjection::project_selected_f15_output_provider(profile)
                 .unwrap();
-        assert_eq!(projection.output_provider().frame_bytes, frame_bytes as u32);
+        assert_eq!(projection.output_provider().frame_bytes, frame_bytes);
         assert!(rate_hashes.insert(projection.output_provider().provider_sha256));
     }
 }

@@ -173,9 +173,9 @@ impl PostRenderMeterState {
                 .map_err(PostRenderMeterError::EnergyWindow)?,
             integrated_meter: Arc::new(IntegratedMeterState::cold()),
             ungated_mean: UngatedMeanState::cold(),
-            a_weighted: Default::default(),
+            a_weighted: super::a_weighted_loudness::AWeightedLoudness::default(),
             dialogue: None,
-            dialogue_filter: Default::default(),
+            dialogue_filter: super::a_weighted_loudness::AWeightedLoudness::default(),
         })
     }
 
