@@ -664,7 +664,7 @@ mod prefix_precision_tests {
     }
 
     fn f32_from_rational(value: &str) -> f32 {
-        let (numerator, denominator) = value.split_once('/').map_or((value, "1"), |parts| parts);
+        let (numerator, denominator) = value.split_once('/').unwrap_or((value, "1"));
         let numerator = numerator.parse::<i32>().unwrap();
         let denominator = denominator.parse::<i32>().unwrap();
         numerator as f32 / denominator as f32

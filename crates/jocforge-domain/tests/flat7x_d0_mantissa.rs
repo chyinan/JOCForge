@@ -141,7 +141,7 @@ fn d0_mantissa_groups_quantize_with_the_selected_block_bap_rows() {
         }
     }
     assert!(output.items().iter().any(|item| item.bap() > 0));
-    assert!(!output.grouped_packs().is_empty());
+    assert_ne!(output.grouped_packs(), []);
     assert!(
         output
             .grouped_packs()

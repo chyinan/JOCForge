@@ -1021,10 +1021,11 @@ mod tests {
                 .map(|r| r[0]),
             [1, 2, 4, 16, 32, 256, 512]
         );
-        assert!(
+        assert_eq!(
             view.seven_carrier_input()
                 .row(Flat7xJocCarrierRole::LeftRearSurround)
-                .is_empty()
+                .len(),
+            0
         );
     }
 

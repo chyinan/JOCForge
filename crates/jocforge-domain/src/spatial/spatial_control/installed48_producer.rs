@@ -807,8 +807,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(proposal.quiet_rows(), &[1; 37]);
-        assert!(proposal.membership_route().contributions().is_empty());
-        assert!(proposal.prefix_writer_indices().is_empty());
+        assert_eq!(proposal.membership_route().contributions().len(), 0);
+        assert_eq!(proposal.prefix_writer_indices().len(), 0);
         assert_eq!(proposal.source_pcm_rows(), physical_pcm_rows);
         assert_eq!(owner.digest(), before_digest);
         assert_eq!(owner.generation(), before_generation);

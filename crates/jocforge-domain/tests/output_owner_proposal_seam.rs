@@ -1194,7 +1194,10 @@ fn local_finalize_and_failure_vectors_never_claim_final_exposure() {
             decode_hex(intent_vector["canonical_utf8_hex"].as_str().unwrap())
         );
         assert_eq!(digest_hex(&intent_bytes), intent_vector["sha256"]);
-        assert!(staging_path.exists() == (fault == FinalizeFault::RenameFailure));
+        assert_eq!(
+            staging_path.exists(),
+            (fault == FinalizeFault::RenameFailure)
+        );
         let product_path = scratch.path().join(&state.product_name);
         assert_eq!(product_path.exists(), fault != FinalizeFault::RenameFailure);
         if product_path.exists() {

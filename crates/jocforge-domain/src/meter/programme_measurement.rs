@@ -433,7 +433,7 @@ mod tests {
                 .unwrap();
                 assert_eq!(f32::from_bits(measured.selected_word()), expected);
                 assert_eq!(measured.gating_kind().is_dialogue(), selected_dialogue);
-                assert_eq!(measured.dialnorm, (-expected).round() as u8);
+                assert_eq!(f32::from(measured.dialnorm), (-expected).round());
             }
         }
     }

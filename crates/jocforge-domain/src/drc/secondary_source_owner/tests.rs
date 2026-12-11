@@ -326,11 +326,11 @@ fn f06nd_receives_the_same_source_carrier_and_only_a_proposal_is_returned() {
     let f07_output = shared.f07_proposal().output();
     let f07_audio = f07_output.delayed_audio();
     for external_row in 0..EXTERNAL_ROW_COUNT {
-        for block in 0..BLOCK_COUNT {
+        for (block, samples) in f07_audio[external_row].iter().enumerate() {
             let start = block * BLOCK_SAMPLE_COUNT;
             assert_eq!(
                 &delayed_rows[external_row][start..start + BLOCK_SAMPLE_COUNT],
-                &f07_audio[external_row][block],
+                samples,
                 "F06NR consumes the exact delayed row/block from its SharedAnalysisReceipt"
             );
         }

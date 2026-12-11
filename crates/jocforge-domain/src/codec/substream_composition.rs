@@ -209,6 +209,7 @@ fn six_block_sizes(weights: &[usize], emdf_len: usize, bytes: usize) -> Result<V
     Ok(sizes)
 }
 
+#[derive(Clone, Copy)]
 pub struct FrameMetadata<'a> {
     pub emdf: &'a [u8],
     pub dialnorm: u8,
@@ -307,21 +308,21 @@ impl Syncframe<'_> {
         let mut lo = 0u16;
         let mut hi = 1024u16;
         while hi - lo > 1 {
-            let q = (lo + hi) / 2;
+            let q = u16::midpoint(lo, hi);
             for (r, baps) in self.rows.iter().zip(&mut alloc) {
                 r.mask.allocate(q, tables, baps);
             }
             if mantissa_bits(&alloc) <= budget {
-                lo = q
+                lo = q;
             } else {
-                hi = q
+                hi = q;
             }
         }
         for (r, baps) in self.rows.iter().zip(&mut alloc) {
             if lo == 0 {
-                baps.fill(0)
+                baps.fill(0);
             } else {
-                r.mask.allocate(lo, tables, baps)
+                r.mask.allocate(lo, tables, baps);
             }
         }
         buffer.fill(0);
@@ -354,13 +355,17 @@ impl Syncframe<'_> {
         let mut w =
             FrameBitWriter::new(buf, FrameBitCursor::new(0)).map_err(|e| format!("{e:?}"))?;
         macro_rules! bits {
+            ($value:literal,$width:expr) => {
+                w.write_unsigned($value, $width)
+                    .map_err(|e| format!("substream bits: {e:?}"))?
+            };
             ($value:expr,$width:expr) => {
-                w.write_unsigned(($value) as u32, $width)
+                w.write_unsigned(u32::from($value), $width)
                     .map_err(|e| format!("substream bits: {e:?}"))?
             };
         }
         let n = self.plan.channels.len();
-        let acmod = match n {
+        let acmod: u8 = match n {
             1 => 1,
             2 => 2,
             5 => 7,
@@ -368,8 +373,8 @@ impl Syncframe<'_> {
         };
         bits!(0x0b77, 16);
         bits!(self.index != 0, 2);
-        bits!(self.index.saturating_sub(1), 3);
-        bits!(self.bytes / 2 - 1, 11);
+        bits!(self.index.saturating_sub(1) as u32, 3);
+        bits!((self.bytes / 2 - 1) as u32, 11);
         bits!(0, 2);
         bits!(self.partition.code(), 2);
         bits!(acmod, 3);
@@ -426,19 +431,19 @@ impl Syncframe<'_> {
         }
         for block in 0..blocks {
             for _ in 0..n {
-                bits!(if block == 0 { 3 } else { 0 }, 2);
+                bits!(if block == 0 { 3_u8 } else { 0 }, 2);
             }
         }
         if self.plan.lfe {
             bits!(1u32 << (blocks - 1), blocks as u8);
         }
         if self.index == 0 {
-            if blocks != 6 {
-                bits!(0, 1);
-            } else {
+            if blocks == 6 {
                 for _ in 0..n {
                     bits!(0, 5);
                 }
+            } else {
+                bits!(0, 1);
             }
         } // independent six-block converter exponent strategies
         bits!(q, 10);
@@ -469,7 +474,7 @@ impl Syncframe<'_> {
             }
             if local == 0 {
                 for row in &self.rows[..n] {
-                    bits!((row.samples[0].len() - 73) / 3, 6);
+                    bits!(((row.samples[0].len() - 73) / 3) as u32, 6);
                 }
                 for (i, r) in self.rows.iter().enumerate() {
                     let lfe = i == n;
@@ -490,7 +495,7 @@ impl Syncframe<'_> {
                 let metadata_block = if blocks == 6 { 2 } else { blocks - 1 };
                 bits!(local == metadata_block, 1);
                 if local == metadata_block {
-                    bits!(self.metadata.emdf.len(), 9);
+                    bits!(self.metadata.emdf.len() as u32, 9);
                     w.write_bytes(self.metadata.emdf)
                         .map_err(|e| format!("{e:?}"))?;
                 }
@@ -599,7 +604,7 @@ mod tests {
         let tables = super::super::bap::load_bap_parameters(Some(include_bytes!(
             "../../../../outputs/IMPLEMENTER_SUPPLEMENTS/CODEC-PUBLIC-BAP-PROVIDER-V1/public-bap-48k-v1.json"
         ))).unwrap();
-        let emdf: Vec<u8> = (0..511).map(|i| (i % 251) as u8).collect();
+        let emdf: Vec<u8> = (0_u16..511).map(|i| (i % 251) as u8).collect();
         let metadata = FrameMetadata {
             emdf: &emdf,
             dialnorm: 24,

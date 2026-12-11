@@ -1456,6 +1456,10 @@ fn quantize_ac3_mantissa(
                 // the adjacent binary32 values. Clamp the +1 endpoint to the last code.
                 let level_count = f64::from(levels);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                #[expect(
+                    clippy::manual_midpoint,
+                    reason = "AC-3 mantissa quantization rounds the sum before scaling"
+                )]
                 let code = ((normalized * level_count + level_count) * 0.5) as u16;
                 return Ok(code.min(levels - 1));
             }
@@ -1919,7 +1923,10 @@ mod i0_audio_block_series_tests {
             [false; FULLBAND_CHANNELS],
         );
         let installed_audio: Box<InstalledAudioSourceFrame> =
-            Box::new([[[0_u32; INPUT_HISTORY_BLOCK_SAMPLES]; I0_BLOCKS]; 6]);
+            vec![[[0_u32; INPUT_HISTORY_BLOCK_SAMPLES]; I0_BLOCKS]; 6]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap();
         let parameters = load_transient_parameters(Some(TRANSIENT_PARAMETERS)).unwrap();
         stage_f07a_source_frame(&before, &installed_audio, &parameters).unwrap()
     }
@@ -2213,7 +2220,7 @@ mod i0_audio_block_series_tests {
             "PROVISIONAL_I0_F09_F10_EXPSTR_D15_RECODE_ON_EXPONENT_CHANGE_V1"
         );
 
-        for block in 0..I0_BLOCKS {
+        for (block, policy) in selected_policy.blocks.iter().enumerate() {
             let index = I0AudioBlockIndex::new(u8::try_from(block).unwrap()).unwrap();
             assert_eq!(
                 candidate.receipt().block_order()[block].value(),
@@ -2221,7 +2228,7 @@ mod i0_audio_block_series_tests {
             );
             assert_eq!(
                 candidate.receipt().bap_policy().block_controls()[block].candidate_q,
-                selected_policy.blocks[block].candidate_q
+                policy.candidate_q
             );
             assert_eq!(
                 read_bits(candidate.block(index).bytes(), 11, 8),
@@ -2234,11 +2241,8 @@ mod i0_audio_block_series_tests {
         }
 
         let spans = candidate.i0_bit_spans();
-        for block in 0..I0_BLOCKS {
-            assert_eq!(
-                spans[block].bit_length(),
-                candidate.blocks()[block].bit_length()
-            );
+        for (block, span) in spans.iter().enumerate() {
+            assert_eq!(span.bit_length(), candidate.blocks()[block].bit_length());
         }
     }
 
@@ -2557,7 +2561,7 @@ mod i0_audio_block_series_tests {
                 .target()
                 .d0()
                 .channel_map()
-                .map(|channel_map| channel_map.value()),
+                .map(crate::profile::DependentChannelMap::value),
             Some(0x1a00)
         );
         assert_eq!(candidate.d0_frame_bytes().len(), D0_TARGET_FRAME_BYTES);

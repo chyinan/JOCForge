@@ -943,34 +943,34 @@ impl StandaloneMeterRoot {
             return Err(StandaloneMeterRootError::SourceCursorProgress);
         }
 
-        let expected_cursor_after;
-        let expected_read_index_after;
-        let expected_host_input_count;
-        if expected_phase == MeterCallbackPhase::NormalSource {
-            let remaining = self
-                .source_samples
-                .value()
-                .checked_sub(self.source_cursor.source_cursor.value())
-                .ok_or(StandaloneMeterRootError::SourceCursorProgress)?;
-            let sample_count = remaining.min(SELECTED_CALLBACK_SAMPLES);
-            expected_cursor_after = self
-                .source_cursor
-                .source_cursor
-                .value()
-                .checked_add(sample_count)
-                .ok_or(StandaloneMeterRootError::SourceCursorProgress)?;
-            expected_read_index_after = self
-                .source_cursor
-                .read_index
-                .value()
-                .checked_add(1)
-                .ok_or(StandaloneMeterRootError::SourceCursorProgress)?;
-            expected_host_input_count = sample_count;
-        } else {
-            expected_cursor_after = self.source_samples.value();
-            expected_read_index_after = self.schedule.normal_callbacks().value();
-            expected_host_input_count = 0;
-        }
+        let (expected_cursor_after, expected_read_index_after, expected_host_input_count) =
+            if expected_phase == MeterCallbackPhase::NormalSource {
+                let remaining = self
+                    .source_samples
+                    .value()
+                    .checked_sub(self.source_cursor.source_cursor.value())
+                    .ok_or(StandaloneMeterRootError::SourceCursorProgress)?;
+                let sample_count = remaining.min(SELECTED_CALLBACK_SAMPLES);
+                (
+                    self.source_cursor
+                        .source_cursor
+                        .value()
+                        .checked_add(sample_count)
+                        .ok_or(StandaloneMeterRootError::SourceCursorProgress)?,
+                    self.source_cursor
+                        .read_index
+                        .value()
+                        .checked_add(1)
+                        .ok_or(StandaloneMeterRootError::SourceCursorProgress)?,
+                    sample_count,
+                )
+            } else {
+                (
+                    self.source_samples.value(),
+                    self.schedule.normal_callbacks().value(),
+                    0,
+                )
+            };
 
         if progress.source_cursor_after.value() != expected_cursor_after
             || progress.read_index_after.value() != expected_read_index_after

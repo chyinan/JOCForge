@@ -445,9 +445,9 @@ fn empty_selection_keeps_empty_c_d_and_stages_all_pending_owners_once() {
     let (proposal, owners, before_control, before_audio, before_reader) = run_callback(0);
     assert_stages_share_one_callback(&proposal);
     assert!(proposal.selector().is_none());
-    assert!(proposal.selected_targets().xyz_words.is_empty());
-    assert!(proposal.compact_matrix().destinations().is_empty());
-    assert!(proposal.compact_matrix().c_rows_u32().is_empty());
+    assert_eq!(proposal.selected_targets().xyz_words.len(), 0);
+    assert_eq!(proposal.compact_matrix().destinations().len(), 0);
+    assert_eq!(proposal.compact_matrix().c_rows_u32().len(), 0);
     assert!(
         proposal
             .canonical_dense_d_f32_bits()
@@ -486,7 +486,7 @@ fn all_zero_active_c_keeps_d_and_advances_component_without_committing_owners() 
         .expect("warm feature creates a candidate");
     assert_eq!(selector.selected_count(), 1);
     assert_eq!(selector.status(), SelectorStatus::CandidatesExhausted);
-    assert!(proposal.response().processing_ids().is_empty());
+    assert_eq!(proposal.response().processing_ids().len(), 0);
     assert_eq!(proposal.compact_matrix().destinations().len(), 1);
     assert_eq!(proposal.compact_matrix().c_rows_u32().len(), 1);
     assert!(

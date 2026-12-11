@@ -1707,7 +1707,7 @@ mod tests {
             ..plan
         };
         let budget = MainQBudget::for_plan(&saturated_plan);
-        assert!(!budget.reserved_codes.is_empty());
+        assert_ne!(budget.reserved_codes.len(), 0);
         let mut saw_sentinel = false;
         for q in (16..=784).step_by(3) {
             let trial = build_selected_frame_trial(&saturated_plan, q).unwrap();

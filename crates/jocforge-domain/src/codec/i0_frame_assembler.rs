@@ -976,11 +976,15 @@ pub fn assemble_flat7x_i0_audio_with_header(
         crcrsv_seed,
         header_fields,
         dmixmod,
-        Default::default(),
+        super::ac3_bsi_tail::SurroundExMode::default(),
     )
 }
 
 /// Assemble I0 with an explicit Surround EX metadata declaration.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "preserve the public I0 frame assembly signature"
+)]
 pub fn assemble_flat7x_i0_audio_with_surround_ex(
     target: Flat7xI0D0TargetPlan,
     expected_source_identity: &SharedAnalysisIdentity,

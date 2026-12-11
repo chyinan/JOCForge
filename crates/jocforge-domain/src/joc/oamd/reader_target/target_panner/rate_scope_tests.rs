@@ -137,7 +137,7 @@ fn replay(context: &Value, witnesses: &[&Value]) -> Value {
         ] {
             write_record_word(&mut record, i, v);
         }
-        let mut n = 0;
+        let mut call_count = 0;
         let mut observed = None;
         let result = render_target_row(
             usize::from(!direct),
@@ -145,7 +145,7 @@ fn replay(context: &Value, witnesses: &[&Value]) -> Value {
             trim,
             context["row"] == "active_regular_type2",
             &mut |eight, factor, pre| {
-                n += 1;
+                call_count += 1;
                 observed = Some(
                     json!({"geometry7":[eight[0],eight[1],eight[2],eight[4],eight[5],eight[6],eight[7]], "factor":factor, "pre8":pre}),
                 );
@@ -154,14 +154,14 @@ fn replay(context: &Value, witnesses: &[&Value]) -> Value {
         let post = match result {
             Ok(target) => target,
             Err(e) => {
-                assert_eq!(n, 0);
+                assert_eq!(call_count, 0);
                 return rejection(e.code());
             }
         };
         for word in post {
             digest.update(word.to_le_bytes());
         }
-        calls.insert(id.into(), json!(n));
+        calls.insert(id.into(), json!(call_count));
         if let Some(mut trace) = observed {
             trace["post6"] = json!(post.map(f32::from_bits));
             numeric.insert(id.into(), trace);

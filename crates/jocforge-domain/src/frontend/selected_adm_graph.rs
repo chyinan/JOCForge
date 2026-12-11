@@ -329,9 +329,10 @@ impl SelectedAdmGraph {
                 SelectedAdmObjectEventError::DurationMismatch,
             ));
         }
-        let file_samples = self
-            .render_timeline
-            .map_or(source_samples.value(), |timeline| timeline.file_samples());
+        let file_samples = self.render_timeline.map_or(
+            source_samples.value(),
+            crate::timeline::RenderTimeline::file_samples,
+        );
         if self
             .bed_mix_duration
             .is_some_and(|duration| duration < file_samples)
@@ -617,7 +618,7 @@ pub fn parse_selected_adm_graph_for_pcm(
             let object = single_object_by_id(&document, namespace, owner)?;
             let time = |value: &str| {
                 timestamp_to_sample_index(value, 48_000)
-                    .map(|index| index.value())
+                    .map(crate::timeline::AdmSampleIndex::value)
                     .map_err(SelectedAdmGraphError::ObjectEvent)
             };
             let start = time(object.attribute("start").unwrap_or("00:00:00"))?;
@@ -681,7 +682,7 @@ pub fn parse_selected_adm_graph_for_pcm(
         let primary = bed_groups
             .values()
             .min_by_key(|group| group[0].physical_host.value())
-            .unwrap();
+            .ok_or(SelectedAdmGraphError::BedDomain)?;
         let mut selected = Vec::with_capacity(SELECTED_BED_COUNT + object_events.len());
         for (ordinal, row) in primary.iter().enumerate() {
             let mut row = (*row).clone();
@@ -701,7 +702,7 @@ pub fn parse_selected_adm_graph_for_pcm(
             let representative = sources
                 .iter()
                 .position(|host| *host == row.physical_host.value())
-                .unwrap();
+                .ok_or(SelectedAdmGraphError::BedDomain)?;
             sources.swap(0, representative);
             bed_mix_sources.push(sources);
             selected.push(row);

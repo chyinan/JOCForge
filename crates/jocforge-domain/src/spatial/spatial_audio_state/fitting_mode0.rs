@@ -197,6 +197,9 @@ impl SelectedJocQmfProjection {
     ///
     /// Window and spatial payload buffers are empty; this fixture must not be used for fitting,
     /// serialization, or audio behavior tests.
+    ///
+    /// # Panics
+    /// Panics if the source index has no representable dispatch index.
     #[cfg(any(test, feature = "test-support"))]
     pub fn identity_only_for_test(
         programme_id: SourceFlagsProgrammeId,

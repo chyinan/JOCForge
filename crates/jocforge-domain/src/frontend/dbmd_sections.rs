@@ -101,7 +101,7 @@ fn five_one_source_trim(section: &[u8]) -> Option<FiveOneSourceTrim> {
     if record[0] & 1 != 0 {
         return Some(FiveOneSourceTrim::Automatic);
     }
-    let mut neutral = record[13] & 0x7f == 0 && record[14] & 0x7f == 0;
+    let mut neutral = (record[13] | record[14]).trailing_zeros() >= 7;
     for field in record[1..13].chunks_exact(4) {
         let gain = f32::from_le_bytes(field.try_into().ok()?);
         if !gain.is_finite() {

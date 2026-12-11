@@ -245,10 +245,7 @@ fn synthetic_audio_blocks(bit_lengths: [u32; 6]) -> [Vec<u8>; 6] {
     })
 }
 
-fn opaque_audio_blocks<'a>(
-    bit_lengths: [u32; 6],
-    bytes: &'a [Vec<u8>; 6],
-) -> [OpaqueI0Ac3BitSpan<'a>; 6] {
+fn opaque_audio_blocks(bit_lengths: [u32; 6], bytes: &[Vec<u8>; 6]) -> [OpaqueI0Ac3BitSpan<'_>; 6] {
     std::array::from_fn(|index| OpaqueI0Ac3BitSpan::new(&bytes[index], 0, bit_lengths[index]))
 }
 

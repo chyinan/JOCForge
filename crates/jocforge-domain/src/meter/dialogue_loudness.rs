@@ -279,7 +279,7 @@ mod tests {
             let (percent, level) = integrate_dialogue(&windows, &decisions, ticks, false);
             assert_eq!(
                 percent.to_bits(),
-                (100.0 * votes as f64 / total as f64).to_bits(),
+                (100.0 * f64::from(votes) / f64::from(total)).to_bits(),
                 "{aus} AUs"
             );
             assert_eq!(

@@ -28,7 +28,7 @@ fn frame_for_rate(codec_rate: CodecRateProfile) -> Vec<u8> {
     frame
 }
 
-fn stage_suppressed_source(owner: OutputOwner, source: u64, frame: &[u8]) -> OutputOwner {
+fn stage_suppressed_source(owner: &OutputOwner, source: u64, frame: &[u8]) -> OutputOwner {
     let identity = OutputSourceIdentity::new(
         CodecSourceIndex::new(source),
         JocDispatchIndex::new(source + 1),
@@ -75,8 +75,8 @@ fn output_owner_keeps_each_selected_rate_frame_extent_through_append_and_finaliz
             expected_product_bytes
         );
         let owner = OutputOwner::cold(configuration);
-        let owner = stage_suppressed_source(owner, 0, &frame);
-        let owner = stage_suppressed_source(owner, 1, &frame);
+        let owner = stage_suppressed_source(&owner, 0, &frame);
+        let owner = stage_suppressed_source(&owner, 1, &frame);
         let identity = OutputSourceIdentity::new(
             CodecSourceIndex::new(2),
             JocDispatchIndex::new(3),

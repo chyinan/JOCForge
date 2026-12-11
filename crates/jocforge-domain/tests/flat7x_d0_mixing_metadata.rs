@@ -5,7 +5,7 @@ use jocforge_domain::{
     codec::{
         bitio::{FrameBitCursor, FrameBitWriter, FrameBitWriterError},
         frame_builder::{
-            Flat7xD0BsiSegmentError, Flat7xD0MixingMetadataError, Flat7xD0MixingMetadataValues,
+            Flat7xD0MixingMetadataError, Flat7xD0MixingMetadataValues,
             append_flat7x_d0_mixing_metadata_and_infomdate, write_flat7x_d0_bsi_through_chanmap,
         },
     },

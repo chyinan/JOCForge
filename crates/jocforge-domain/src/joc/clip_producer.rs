@@ -240,11 +240,12 @@ impl ClipProducerState {
             current_attenuation = r32_add(current_attenuation, ramp_increment);
         }
 
-        for sample_index in DELAY_SAMPLES..CLIP_FRAME_SAMPLES {
-            let source_index = sample_index - DELAY_SAMPLES;
-            for (channel, row) in frame.iter().enumerate() {
-                compensated[channel][sample_index] =
-                    compensate_sample(fixed_factor, row[source_index], gain_scale);
+        for (channel, row) in frame.iter().enumerate() {
+            for (destination, &sample) in compensated[channel][DELAY_SAMPLES..CLIP_FRAME_SAMPLES]
+                .iter_mut()
+                .zip(row.iter())
+            {
+                *destination = compensate_sample(fixed_factor, sample, gain_scale);
             }
         }
 

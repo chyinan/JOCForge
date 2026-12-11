@@ -468,7 +468,7 @@ fn real_adm_control_identity_and_semantic_mapping_are_bound_but_execution_remain
             assert_eq!(row["native_record_index"], object_ordinal);
             assert_eq!(row["sampler_control52_sha256"], row_hash);
             assert_eq!(row["native_control_wordwise_equal"], true);
-            assert!(!row["audio_object_id"].as_str().unwrap().is_empty());
+            assert_ne!(row["audio_object_id"].as_str().unwrap(), "");
             assert_eq!(row["event"]["start_sample"], 0);
             assert_eq!(
                 row["event"]["duration_samples"],

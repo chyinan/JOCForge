@@ -2,8 +2,8 @@
 use super::ReaderTargetState;
 use super::{
     READER_ROWS, RECORD_BYTES, ReaderInvocationIndex, ReaderTargetCallbackInputs,
-    ReaderTargetError, ReaderTargetUpdateReceipt, SELECTED_PROFILE_ID, TARGET_ROWS, hex,
-    make_fit_record, read_record_word, stage_reader_target,
+    ReaderTargetError, ReaderTargetUpdateReceipt, SELECTED_PROFILE_ID, hex, make_fit_record,
+    read_record_word, stage_reader_target,
 };
 use crate::source_axis::{SourceAxisBinding, SourceAxisOwnerGeneration};
 use crate::timeline::CodecSourceIndex;
@@ -165,8 +165,7 @@ fn delivered_control52_rows_keep_target_slot_and_original_s0_lineage() {
         input.active_target_indices
     );
 
-    for row in 0..TARGET_ROWS {
-        let s0 = proposal.next_state.history.slots[0][row];
+    for (row, s0) in proposal.next_state.history.slots[0].iter().enumerate() {
         let target_row = &delivered.rows()[row];
         assert_eq!(target_row.target_slot().value(), u8::try_from(row).unwrap());
         assert_eq!(
@@ -404,12 +403,10 @@ fn selected_callback_chain_matches_postcomputation_state_and_receipt_assertions(
         if callback < 2 {
             let mut marker_bytes = Vec::new();
             let mut control_bytes = Vec::new();
-            for row in 0..15 {
-                marker_bytes.extend_from_slice(&proposal.next_state.history.slots[0][row].payload);
+            for record in &proposal.next_state.history.slots[0] {
+                marker_bytes.extend_from_slice(&record.payload);
                 for word in 1..14 {
-                    control_bytes.extend_from_slice(
-                        &proposal.next_state.history.slots[0][row].payload[word * 4..word * 4 + 4],
-                    );
+                    control_bytes.extend_from_slice(&record.payload[word * 4..word * 4 + 4]);
                 }
             }
             assert_eq!(
@@ -773,8 +770,7 @@ fn default_auto_position_reaches_only_the_selected_main_receipt() {
         );
         let words = manual.pending_receipt().unwrap().target_words();
         let baseline_words = before.target_words();
-        for row in 1..READER_ROWS {
-            let record = &manual.next_state.reader_records[row];
+        for (row, record) in manual.next_state.reader_records.iter().enumerate().skip(1) {
             let gain = trim.gain(
                 read_record_word(record, 2) as f32 / 32768.0,
                 read_record_word(record, 3) as f32 / 32768.0,

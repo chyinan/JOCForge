@@ -275,8 +275,8 @@ fn malformed_positions_and_quantizer_failures_return_block_errors() {
 #[test]
 fn empty_block_has_no_bits_or_persistent_group_state() {
     let output = pack_block_mantissas(&[]).unwrap();
-    assert!(output.items().is_empty());
-    assert!(output.grouped_packs().is_empty());
-    assert!(output.packed_bytes().is_empty());
+    assert_eq!(output.items().len(), 0);
+    assert_eq!(output.grouped_packs().len(), 0);
+    assert_eq!(output.packed_bytes().len(), 0);
     assert_eq!(output.bit_count(), 0);
 }

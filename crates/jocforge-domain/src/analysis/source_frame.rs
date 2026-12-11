@@ -102,11 +102,11 @@ pub fn installed_audio_from_external_pcm_rows(
                 actual_samples: source_row.len(),
             });
         }
-        for block in 0..F07_BLOCKS_PER_FRAME {
-            let source_offset = block * INPUT_HISTORY_BLOCK_SAMPLES;
-            audio[lane][block].copy_from_slice(
-                &source_row[source_offset..source_offset + INPUT_HISTORY_BLOCK_SAMPLES],
-            );
+        for (block, source) in audio[lane]
+            .iter_mut()
+            .zip(source_row.chunks_exact(INPUT_HISTORY_BLOCK_SAMPLES))
+        {
+            block.copy_from_slice(source);
         }
     }
     Ok(SourcedInstalledAudioFrame {
@@ -132,10 +132,12 @@ fn pack_final_six(
                 },
             );
         }
-        for block in 0..F07_BLOCKS_PER_FRAME {
-            let source_offset = block * INPUT_HISTORY_BLOCK_SAMPLES;
-            for sample in 0..INPUT_HISTORY_BLOCK_SAMPLES {
-                audio[lane][block][sample] = source_row[source_offset + sample].to_bits();
+        for (block, source) in audio[lane]
+            .iter_mut()
+            .zip(source_row.chunks_exact(INPUT_HISTORY_BLOCK_SAMPLES))
+        {
+            for (word, sample) in block.iter_mut().zip(source) {
+                *word = sample.to_bits();
             }
         }
     }
@@ -145,8 +147,8 @@ fn pack_final_six(
 #[cfg(test)]
 mod installed_audio_projection_tests {
     use super::{
-        EXTERNAL_AUDIO_LANES, F07_BLOCKS_PER_FRAME, INPUT_HISTORY_BLOCK_SAMPLES,
-        InstalledAudioProjectionError, SOURCE_FRAME_SAMPLE_COUNT, pack_final_six,
+        EXTERNAL_AUDIO_LANES, INPUT_HISTORY_BLOCK_SAMPLES, InstalledAudioProjectionError,
+        SOURCE_FRAME_SAMPLE_COUNT, pack_final_six,
     };
     use crate::numeric::FiniteF32;
 
@@ -168,8 +170,8 @@ mod installed_audio_projection_tests {
 
         let installed = pack_final_six(&final_six).unwrap();
         assert_eq!(installed[0][0][0], (-0.0_f32).to_bits());
-        for lane in 0..EXTERNAL_AUDIO_LANES {
-            for block in 0..F07_BLOCKS_PER_FRAME {
+        for (lane, channel) in installed.iter().enumerate() {
+            for (block, samples) in channel.iter().enumerate() {
                 for sample in [0, INPUT_HISTORY_BLOCK_SAMPLES - 1] {
                     let source_sample = block * INPUT_HISTORY_BLOCK_SAMPLES + sample;
                     let expected = if lane == 0 && source_sample == 0 {
@@ -177,7 +179,7 @@ mod installed_audio_projection_tests {
                     } else {
                         ((lane * SOURCE_FRAME_SAMPLE_COUNT + source_sample) as f32).to_bits()
                     };
-                    assert_eq!(installed[lane][block][sample], expected);
+                    assert_eq!(samples[sample], expected);
                 }
             }
         }
@@ -219,12 +221,12 @@ mod installed_audio_projection_tests {
         .unwrap();
 
         assert_eq!(installed.source_index().value(), 7);
-        for lane in 0..EXTERNAL_AUDIO_LANES {
-            for block in 0..F07_BLOCKS_PER_FRAME {
+        for (lane, channel) in installed.audio().iter().enumerate() {
+            for (block, samples) in channel.iter().enumerate() {
                 for sample in [0, INPUT_HISTORY_BLOCK_SAMPLES - 1] {
                     let source_sample = block * INPUT_HISTORY_BLOCK_SAMPLES + sample;
                     assert_eq!(
-                        installed.audio()[lane][block][sample],
+                        samples[sample],
                         ((lane * SOURCE_FRAME_SAMPLE_COUNT + source_sample) as f32).to_bits()
                     );
                 }

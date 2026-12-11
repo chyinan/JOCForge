@@ -347,6 +347,9 @@ pub fn flat7x_receipt_gate_metadata_for_test(
 /// Returns synthetic F15 receipt-gate values labeled with one payload sequence.
 ///
 /// The container shell still bypasses parser execution; this varies receipt lineage only.
+///
+/// # Panics
+/// Panics if the fixture lacks a valid receipt pair or bounded container and identity fields.
 pub fn flat7x_receipt_gate_metadata_for_test_with_payload_sequence(
     input: Flat7xReceiptGateMetadataTestInputs<'_>,
     payload_sequence: CurrentEmdfPayloadSequence,

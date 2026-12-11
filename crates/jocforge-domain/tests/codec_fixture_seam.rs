@@ -278,7 +278,7 @@ fn validate_supplied_fixture(
     let candidate = expected["candidate"]
         .as_u64()
         .expect("recorded selected candidate");
-    assert!(!visited_candidates.is_empty());
+    assert_ne!(visited_candidates.len(), 0);
     assert!(candidate <= 1023);
     assert!(
         visited_candidates

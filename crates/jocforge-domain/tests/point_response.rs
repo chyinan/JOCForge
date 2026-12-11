@@ -254,12 +254,12 @@ fn empty_union_checks_global_mode_but_skips_unconsumed_source_branches() {
         empty.source_control_clock().source_origin(),
         FrontendCallbackIndex::new(0)
     );
-    assert!(empty.generated_sources().is_empty());
-    assert!(
+    assert_eq!(empty.generated_sources(), []);
+    assert_eq!(
         produce_point_response_columns(&selected_geometry(), empty)
             .unwrap()
-            .columns()
-            .is_empty()
+            .columns(),
+        []
     );
 
     let mut invalid_mode = sources;

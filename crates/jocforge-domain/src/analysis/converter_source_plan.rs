@@ -824,8 +824,8 @@ mod tests {
             });
             let short_flags = [[false; FULLBAND_LANE_COUNT]; BLOCK_COUNT];
             let actual = derive_converter_strategies(&markers, &short_flags).unwrap();
-            for lane in 0..FULLBAND_LANE_COUNT {
-                let actual_row = std::array::from_fn(|block| actual[block][lane]);
+            for (lane, _) in actual[0].iter().enumerate() {
+                let actual_row = actual.map(|strategies| strategies[lane]);
                 assert_eq!(
                     actual_row, expected,
                     "frame pattern code {value}, lane {lane}"

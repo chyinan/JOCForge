@@ -86,7 +86,7 @@ fn flat7x_target_plan_chanmap_matches_the_washed_composite_vector() {
 
     assert_eq!(channel_map.value(), expected_mask);
     assert_eq!(channel_map.value(), 0x1a00);
-    assert_eq!(target.production_allowed(), false);
+    assert!(!target.production_allowed());
 
     let (bytes, cursor) = write_field(channel_map.value(), 2);
     assert_eq!(cursor.bit_offset(), 16);

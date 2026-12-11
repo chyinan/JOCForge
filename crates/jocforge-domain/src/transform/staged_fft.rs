@@ -48,6 +48,10 @@ fn normalized_fft(
             };
             for (a, b) in a.chunks_exact_mut(2).zip(b.chunks_exact_mut(2)) {
                 let (ar, ai, br, bi) = (a[0], a[1], b[0], b[1]);
+                #[expect(
+                    clippy::manual_midpoint,
+                    reason = "the FFT rounds each butterfly sum before scaling and checks the result for overflow"
+                )]
                 let (real, imaginary) = match group {
                     0 => ((ar + br) * 0.5, (ai + bi) * 0.5),
                     1 => ((ar + bi) * 0.5, (ai - br) * 0.5),
