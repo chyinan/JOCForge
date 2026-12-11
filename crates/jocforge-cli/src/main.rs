@@ -1,5 +1,8 @@
 // pattern: Imperative Shell
 
+#[cfg(not(target_arch = "wasm32"))]
+mod pcm_command;
+
 #[cfg(target_arch = "wasm32")]
 fn main() {}
 
@@ -26,7 +29,7 @@ mod command {
  ╚════╝  ╚═════╝  ╚═════╝╚═╝      ╚═════╝ ╚═╝  ╚═════╝ ╚══════╝";
 
     const ANSI_RESET: &str = "\x1b[0m";
-    const ROOT_DESCRIPTION: &str = "Selected ADM BWF to E-AC-3 JOC encoder";
+    const ROOT_DESCRIPTION: &str = "Encode ADM BWF or fixed-layout PCM to E-AC-3 JOC";
     const ROOT_LOGO_GRADIENT: [(u8, u8, u8); 4] = [
         (0x77, 0xd6, 0x5a),
         (0x20, 0xd6, 0xb5),
@@ -52,6 +55,8 @@ mod command {
             after_help = "Flat7x and idx2 default to 1664 kbps (640 kbps I0 + 1024 kbps D0). Use a .candidate.ec3 file in a new empty attempt directory. XML jobs support ADM BWF input and raw EC-3 output."
         )]
         Encode(EncodeArgs),
+        /// Encode a 48 kHz fixed-speaker WAVE or interleaved raw PCM file.
+        EncodePcm(crate::pcm_command::PcmArgs),
         /// Generate a completion script for your shell.
         Completions { shell: Shell },
     }
@@ -77,8 +82,8 @@ mod command {
         #[arg(long, value_name = "KBPS", conflicts_with = "data_rate", value_parser = ["1024", "1088", "1216", "1280", "1408", "1536", "1664"])]
         total_rate: Option<String>,
         /// Select idx0 through idx4; flat7x is an alias for idx1. Defaults to idx3.
-        #[arg(long, value_name = "LAYOUT", value_parser = ["flat7x","idx0","idx1","idx2","idx3","idx4"])]
-        joc_layout: Option<String>,
+        #[arg(long, value_name = "LAYOUT", value_parser = joc_layout_parser())]
+        joc_layout: Option<JocReconstructionLayout>,
         /// Write strict ETSI JOC/OAMD EMDF signalling for the selected stream.
         #[arg(long)]
         etsi_strict: bool,
@@ -137,15 +142,11 @@ mod command {
                 clap_complete::generate(shell, &mut command, "jocforge", &mut std::io::stdout());
                 return ExitCode::SUCCESS;
             }
+            Command::EncodePcm(args) => return exit_status(args.encode()),
             Command::Encode(args) => {
-                let layout = match args.joc_layout.as_deref() {
-                    None | Some("idx3") => JocReconstructionLayout::ExistingSelectedFivePointOne,
-                    Some("idx0") => JocReconstructionLayout::FivePointOneWithoutPhase,
-                    Some("flat7x" | "idx1") => JocReconstructionLayout::Flat7x,
-                    Some("idx2") => JocReconstructionLayout::FivePointOnePlusHeight,
-                    Some("idx4") => JocReconstructionLayout::HeightPairWithPhase,
-                    _ => unreachable!("clap validates the JOC layout"),
-                };
+                let layout = args
+                    .joc_layout
+                    .unwrap_or(JocReconstructionLayout::ExistingSelectedFivePointOne);
                 let ac3_core = args.carriage.as_deref() == Some("legacy-ac3");
                 if ac3_core
                     && (args.total_rate.as_deref().is_some_and(|v| v != "1280")
@@ -397,6 +398,10 @@ mod command {
                 }
             }
         };
+        exit_status(result)
+    }
+
+    fn exit_status(result: Result<(), impl std::fmt::Display>) -> ExitCode {
         match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -404,6 +409,21 @@ mod command {
                 ExitCode::from(2)
             }
         }
+    }
+
+    pub(crate) fn joc_layout_parser()
+    -> impl clap::builder::TypedValueParser<Value = JocReconstructionLayout> {
+        use clap::builder::{PossibleValuesParser, TypedValueParser};
+        PossibleValuesParser::new(["flat7x", "idx0", "idx1", "idx2", "idx3", "idx4"]).map(|value| {
+            match value.as_str() {
+                "idx0" => JocReconstructionLayout::FivePointOneWithoutPhase,
+                "flat7x" | "idx1" => JocReconstructionLayout::Flat7x,
+                "idx2" => JocReconstructionLayout::FivePointOnePlusHeight,
+                "idx3" => JocReconstructionLayout::ExistingSelectedFivePointOne,
+                "idx4" => JocReconstructionLayout::HeightPairWithPhase,
+                _ => unreachable!("clap validates the JOC layout"),
+            }
+        })
     }
 
     fn terminal_color_enabled() -> bool {

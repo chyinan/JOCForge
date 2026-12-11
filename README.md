@@ -100,6 +100,14 @@ jocforge encode "$PWD/input.adm.wav" "$PWD/output.mp4" --joc-layout idx4 --conta
 
 Run `jocforge encode --help` for bitrate, substream, carriage and container controls.
 
+For fixed-speaker WAVE or interleaved raw PCM, build the CLI from this checkout and use `encode-pcm`. The input speaker layout and JOC reconstruction profile are selected independently.
+
+```sh
+jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx3 --data-rate 1024
+```
+
+The quick start includes a self-generated 7.1.4 tone and the slot order for all nine input layouts. [English](docs/site/quick-start.md#fixed-speaker-pcm) · [简体中文](docs/site/quick-start.zh.md#固定声道-pcm)
+
 ## Verified end to end
 
 - Full-length 5.1 encodes verified at all six bitrates (384–1024 kbps), with reference-encoder A/B measurements.
