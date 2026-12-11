@@ -341,7 +341,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 source_map
                     .rows()
                     .iter()
-                    .map(|row| row.source_index())
+                    .map(jocforge_domain::spatial::installed48_source_map::Installed48SourceRow::source_index)
                     .collect::<Vec<_>>(),
                 SourceAxisOwnerGeneration::new(0),
                 renderer_source_sha256,

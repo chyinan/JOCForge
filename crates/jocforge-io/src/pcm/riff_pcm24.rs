@@ -2,7 +2,6 @@
 //! ADM RIFF/RF64 signed PCM16/PCM24 byte reader and planar F32 hop conversion.
 
 use jocforge_domain::timeline::AdmSampleIndex;
-use sha2::Digest;
 
 /// Selected PCM24 input channel count.
 pub const SELECTED_CHANNELS: usize = 38;
@@ -176,6 +175,11 @@ pub trait RiffDataReader: Send {
     /// Total resource length in bytes.
     fn len(&self) -> u64;
 
+    /// Whether the resource contains zero bytes.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// SHA-256 of the whole resource, in file order.
     ///
     /// The default streams it in bounded chunks; a resident implementation overrides this so the
@@ -327,7 +331,7 @@ pub struct ParsedRiffPcm24<'a> {
     has_adm_chunks: bool,
 }
 
-impl<'a> ParsedRiffPcm24<'a> {
+impl ParsedRiffPcm24<'_> {
     pub const fn sample_rate_hz(&self) -> u32 {
         self.sample_rate_hz
     }
@@ -657,10 +661,10 @@ fn decode_pcm24_read_chunk_with_layout(
     })
 }
 
-fn unique_metadata_payload<'a>(
-    metadata: &'a [RiffMetadataPayload],
+fn unique_metadata_payload(
+    metadata: &[RiffMetadataPayload],
     wanted_id: [u8; 4],
-) -> Result<(&'a [u8], u64), RiffPcm24Error> {
+) -> Result<(&[u8], u64), RiffPcm24Error> {
     let mut matches = metadata
         .iter()
         .filter(|chunk| chunk.chunk_id().as_bytes() == wanted_id);
@@ -696,10 +700,10 @@ pub fn parse_selected_riff_pcm24(
 /// The chunk walk reads only headers and metadata payloads; the `data` payload is skipped and
 /// served later through the same reader. `source_sha256` still covers the whole resource, so the
 /// parsed identity is identical to the resident parse of the same bytes.
-pub fn parse_selected_riff_pcm24_streamed<'a>(
-    reader: &'a std::sync::Mutex<Box<dyn RiffDataReader>>,
+pub fn parse_selected_riff_pcm24_streamed(
+    reader: &std::sync::Mutex<Box<dyn RiffDataReader>>,
     requested_metadata_id: Option<[u8; 4]>,
-) -> Result<ParsedRiffPcm24<'a>, RiffPcm24Error> {
+) -> Result<ParsedRiffPcm24<'_>, RiffPcm24Error> {
     let mut locked = LockedReader { reader };
     walk_riff(&mut locked, requested_metadata_id, |offset, len| {
         Ok(RiffDataWindow::Streamed {
@@ -1307,7 +1311,7 @@ mod streamed_window_tests {
         let riff = synthetic_riff(4_096);
         let resident = parse_selected_riff_pcm24(&riff, None).expect("resident parse");
         let wanted = digest_blocks(&resident);
-        assert!(!wanted.is_empty());
+        assert_ne!(wanted, [] as [u32; 0]);
 
         let path = std::env::temp_dir().join(format!(
             "riff-stream-{}-{}.wav",

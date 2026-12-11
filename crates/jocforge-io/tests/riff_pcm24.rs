@@ -494,18 +494,6 @@ fn append_chunk(bytes: &mut Vec<u8>, chunk_id: [u8; 4], payload: &[u8]) {
     }
 }
 
-/// Returns whether `payload` is the exact bytes at `offset` of `resource`.
-fn matches_at(resource: &[u8], offset: u64, payload: &[u8]) -> bool {
-    usize::try_from(offset)
-        .ok()
-        .and_then(|start| {
-            start
-                .checked_add(payload.len())
-                .map(|end| resource.get(start..end) == Some(payload))
-        })
-        .unwrap_or(false)
-}
-
 #[test]
 fn pcm16_matches_left_aligned_pcm24_across_the_signed_sample_domain() {
     fn wave(bits: u16) -> Vec<u8> {

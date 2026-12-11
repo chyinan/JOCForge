@@ -316,7 +316,7 @@ impl Flat7xAuAppendIoFailure {
             Flat7xAuAppendIoError::ReadbackMismatch => "readback-mismatch",
             Flat7xAuAppendIoError::WriteZero => "write-zero",
             Flat7xAuAppendIoError::ReceiptCandidateRejected => "receipt-rejected",
-            _ => "io-other",
+            Flat7xAuAppendIoError::Io(_) => "io-other",
         }
     }
 }
@@ -338,7 +338,7 @@ mod tests {
             D0EmdfSkipFieldExtent, D0FrameExtent, Flat7xAuCandidate, Flat7xSourceGeneration,
             I0FrameExtent, compose_flat7x_au_byte_sequence, validate_flat7x_au_candidate,
         },
-        publication::{Flat7xAuAttemptRetirementReason, test_support::Flat7xAuAppendTestFixture},
+        publication::test_support::Flat7xAuAppendTestFixture,
     };
 
     const F15_PAIR_VECTORS: &[u8] = include_bytes!(
@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(fs::metadata(&path).unwrap().len(), 6_656);
         assert_eq!(evidence.bytes_written, 6_656);
         assert_eq!((evidence.i0_crc_residual, evidence.d0_crc_residual), (0, 0));
-        assert!(evidence.write_calls.iter().sum::<u64>() == 6_656);
+        assert_eq!(evidence.write_calls.iter().sum::<u64>(), 6_656);
         file.seek(std::io::SeekFrom::Start(0)).unwrap();
         let mut actual = Vec::new();
         file.read_to_end(&mut actual).unwrap();

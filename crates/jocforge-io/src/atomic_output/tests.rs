@@ -166,7 +166,7 @@ fn advance_suppressed_sources_for_frame(mut owner: OutputOwner, frame: &[u8]) ->
                     JocDispatchIndex::new(source + 1),
                     None,
                 ),
-                &frame,
+                frame,
                 &frame_sha,
             )
             .unwrap();
