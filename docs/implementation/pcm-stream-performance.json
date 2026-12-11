@@ -672,5 +672,46 @@
         "matches_previous_input": null
       }
     }
-  ]
+  ],
+  "extended_run": {
+    "executable_sha256": "14924307071b4f62fa44a1f3ace89708e1bd677d07224139ceee0c9f1b20ab15",
+    "output_bytes": 561606656,
+    "peak_working_set_mib": 33.32,
+    "final_five_samples_working_set_mib": [
+      32.19,
+      32.26,
+      32.48,
+      32.58,
+      31.99
+    ],
+    "last_sampled_cpu_seconds": 900.45,
+    "result": {
+      "audio_seconds": 2700.0003541666665,
+      "aus": 84376,
+      "backpressure_events": 0,
+      "between_deliveries_ms_p50": 6.7149,
+      "between_deliveries_ms_p95": 19.21,
+      "between_deliveries_ms_p99": 58.164699999999996,
+      "chunk_frames": 1536,
+      "first_au_before_finish": true,
+      "first_au_input_frames": 7680,
+      "first_au_ms_from_open": 903.3544999999999,
+      "first_au_ready_input_frames": 7680,
+      "frames": 129600017,
+      "last_live_lookahead_frames": 6400,
+      "layout": "9.1.6",
+      "max_accepted_less_presented_frames": 9088,
+      "max_buffered_frames": 1152,
+      "max_queued_aus": 1,
+      "open_ms": 179.40200000000002,
+      "polling": "eager",
+      "profile": "idx4",
+      "realtime_multiple": 3.4515990881617173,
+      "sha256": "44fcaffdf6dff17c315a14a2643758bbdaed4e51229604da766f1442bbafddb2",
+      "steady_realtime_multiple": 3.4563074187869165,
+      "storage": "interleaved",
+      "total_kbps": 1664,
+      "wall_seconds": 782.2462242
+    }
+  }
 }
