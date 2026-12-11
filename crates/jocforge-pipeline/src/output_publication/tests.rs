@@ -4,7 +4,7 @@ use super::{
 };
 use jocforge_application::{
     PreparedJobInput, SelectedAdmResourcePayloads,
-    flat7x_pair_output::Flat7xElementaryStreamStageProposal,
+    flat7x_pair_output::Flat7xStreamVerifier,
     output_publication::{AttemptId, OutputRootBindingError, OutputStagingOwnerId},
     prepare_selected_job_input,
 };
@@ -421,24 +421,54 @@ fn synthetic_candidate_stage_writes_receipt_checked_bytes_without_production_aut
     let stream_bytes = fixture.expected_bytes();
     let directory = ScratchDirectory::new();
     let candidate_path = directory.path().join("synthetic.candidate.ec3");
-    let stage = Flat7xElementaryStreamStageProposal::new(
-        Flat7xI0D0TargetPlan::approved_contract(),
-        &stream_bytes,
-        &finalize,
-    )
-    .unwrap();
+    let stage =
+        Flat7xStreamVerifier::new(Flat7xI0D0TargetPlan::approved_contract(), &finalize).unwrap();
 
-    let receipt = super::write_flat7x_candidate_stage_file(candidate_path.clone(), stage).unwrap();
+    let source_path = directory.path().join("staged.ec3");
+    fs::write(&source_path, &stream_bytes).unwrap();
+    let mut source = fs::File::open(source_path).unwrap();
+    let receipt =
+        super::write_flat7x_candidate_stage_file(candidate_path.clone(), &mut source, stage)
+            .unwrap();
 
     assert_eq!(receipt.attempt_id(), fixture.attempt_id());
     assert_eq!(receipt.candidate_path(), candidate_path.as_path());
     assert_eq!(
         receipt.bytes_written(),
-        u32::try_from(stream_bytes.len()).unwrap()
+        u64::try_from(stream_bytes.len()).unwrap()
     );
     assert!(receipt.file_sync_completed());
     assert!(receipt.parent_sync_completed());
     assert!(!receipt.production_allowed());
     assert!(!receipt.final_exposure_allowed());
     assert_eq!(fs::read(candidate_path).unwrap(), stream_bytes);
+}
+
+#[test]
+fn native_pair_capture_rejects_changed_i0_d0_and_file_extent() {
+    let fixture = flat7x_receipt_pair_fixture();
+    let finalize = synthetic_pair_finalize_proposal(&fixture);
+    let target = Flat7xI0D0TargetPlan::approved_contract();
+    let directory = ScratchDirectory::new();
+    let source_path = directory.path().join("staged.ec3");
+    for (name, changed) in [
+        ("i0", Some(0)),
+        ("d0", Some(usize::from(target.i0().frame_bytes()))),
+        ("truncated", None),
+    ] {
+        let mut bytes = fixture.expected_bytes();
+        if let Some(offset) = changed {
+            bytes[offset] ^= 1;
+        } else {
+            bytes.pop();
+        }
+        fs::write(&source_path, bytes).unwrap();
+        let mut source = fs::File::open(&source_path).unwrap();
+        let path = directory.path().join(format!("{name}.candidate.ec3"));
+        let verifier = Flat7xStreamVerifier::new(target, &finalize).unwrap();
+        assert!(
+            super::write_flat7x_candidate_stage_file(path, &mut source, verifier).is_err(),
+            "{name} mutation"
+        );
+    }
 }

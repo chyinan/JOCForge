@@ -20,6 +20,7 @@ pub use flat7x_au_output::{
 pub use flat7x_elementary_stream_stage::{
     Flat7xElementaryStreamStageAfterProposal, Flat7xElementaryStreamStageProposal,
     Flat7xElementaryStreamStageProposalError, Flat7xElementaryStreamStageReceiptCandidate,
+    Flat7xFileStageReceipt, Flat7xStreamVerifier,
 };
 pub use output_owner::{
     OutputAppendProposal, OutputConfiguration, OutputDurableAppendReceipt,
