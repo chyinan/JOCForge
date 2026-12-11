@@ -37,10 +37,19 @@ fn decode(format: PcmSampleFormat, sample: &[u8], padding_mask: u32) -> io::Resu
 /// Hashes the entire seekable input, including WAVE metadata and padding, then
 /// rewinds the same handle for decoding.
 pub fn pcm_resource_sha256(source: &mut (impl Read + Seek)) -> io::Result<[u8; 32]> {
+    pcm_resource_sha256_with_check(source, || Ok(()))
+}
+
+/// Allows an offline encode to cancel during either full-resource identity check.
+pub fn pcm_resource_sha256_with_check(
+    source: &mut (impl Read + Seek),
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<[u8; 32]> {
     source.rewind()?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 8192];
     loop {
+        check()?;
         match source.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => digest.update(&buffer[..n]),

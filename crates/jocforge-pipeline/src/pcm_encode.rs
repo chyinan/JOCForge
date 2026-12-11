@@ -6,13 +6,16 @@ use std::{
     fs::File,
     io::{self, Seek},
     path::PathBuf,
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use crate::{
-    encode_request::{EncodePhase, EncodeEvent, EventObserver},
     channel_meter::fixed_layout_meter,
-    encode_request::{FileEncodeOptions, JocObjectCount, fresh_run_identity},
+    encode_request::{EncodeEvent, EncodePhase, EventObserver},
+    encode_request::{FileEncodeOptions, fresh_run_identity},
     fixed_channel_carriers::FixedChannelCarrierDelay,
     meter_prepass::unpack_provider_supplements,
     output_publication::{
@@ -74,7 +77,10 @@ pub enum PcmEncodeError {
 
 impl fmt::Display for PcmEncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self { Self::Cancelled => f.write_str("PCM encode cancelled"), Self::Encoding(detail) => f.write_str(detail) }
+        match self {
+            Self::Cancelled => f.write_str("PCM encode cancelled"),
+            Self::Encoding(detail) => f.write_str(detail),
+        }
     }
 }
 impl std::error::Error for PcmEncodeError {}
@@ -156,7 +162,6 @@ impl PcmFileRequest {
         let options = &self.options;
         let defaults = FileEncodeOptions::default();
         if options.surround_ex != defaults.surround_ex
-            || options.joc_objects != JocObjectCount::Fifteen
             || options.height_trim_5_1 != defaults.height_trim_5_1
             || options.surround_trim_5_1 != defaults.surround_trim_5_1
             || options.metering_mode != "1770-4"
@@ -176,7 +181,9 @@ impl PcmFileRequest {
         let parse = |name: &str| {
             SelectedDrcProfile::from_xml_value(name)
                 .filter(|profile| *profile != SelectedDrcProfile::Speech)
-                .ok_or_else(|| PcmEncodeError::Encoding(format!("unsupported fixed PCM DRC profile {name}")))
+                .ok_or_else(|| {
+                    PcmEncodeError::Encoding(format!("unsupported fixed PCM DRC profile {name}"))
+                })
         };
         Ok([
             parse(&options.line_mode_drc_profile)?,
@@ -193,7 +200,9 @@ pub fn encode_pcm_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
 /// Encodes a file and reports completed metering and encoding callbacks.
 /// A cancelled attempt discards its private output before publication.
 pub fn encode_pcm_file_with_events(
-    request: &PcmFileRequest, events: Option<EventObserver<'_>>, cancelled: &AtomicBool,
+    request: &PcmFileRequest,
+    events: Option<EventObserver<'_>>,
+    cancelled: &AtomicBool,
 ) -> Result<(), PcmEncodeError> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -212,14 +221,32 @@ fn digest_pcm(digest: &mut Sha256, samples: &[f32]) {
     }
 }
 
-fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, cancelled: &AtomicBool) -> Result<(), PcmEncodeError> {
-    let check_cancelled = || if cancelled.load(Ordering::Relaxed) { Err(PcmEncodeError::Cancelled) } else { Ok(()) };
+fn encode_file(
+    request: &PcmFileRequest,
+    events: Option<EventObserver<'_>>,
+    cancelled: &AtomicBool,
+) -> Result<(), PcmEncodeError> {
+    let check_cancelled = || {
+        if cancelled.load(Ordering::Relaxed) {
+            Err(PcmEncodeError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
     let hash_file = |file: &mut File| {
         pcm_resource_sha256_with_check(file, || check_cancelled().map_err(io::Error::other))
-            .map_err(|e| if cancelled.load(Ordering::Relaxed) { PcmEncodeError::Cancelled } else { stage("PCM source identity")(e) })
+            .map_err(|e| {
+                if cancelled.load(Ordering::Relaxed) {
+                    PcmEncodeError::Cancelled
+                } else {
+                    stage("PCM source identity")(e)
+                }
+            })
     };
     let report = |phase, done, total| {
-        if let Some(observer) = events { observer(EncodeEvent::Progress(phase, done, total)); }
+        if let Some(observer) = events {
+            observer(EncodeEvent::Progress(phase, done, total));
+        }
         check_cancelled()
     };
     check_cancelled()?;
@@ -243,6 +270,9 @@ fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, canc
     let input_sha = hash_file(&mut file)?;
     let mut reader = request.reader(&mut file).map_err(stage("PCM format"))?;
     let scene = reader.scene().clone();
+    scene
+        .validate_object_count(request.options.joc_objects)
+        .map_err(stage("PCM object capacity"))?;
     let width = scene.order().len();
     let count = reader
         .frame_count()
@@ -271,18 +301,21 @@ fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, canc
     u32::try_from(callbacks).map_err(stage("callback clock extent"))?;
     let run = fresh_run_identity().map_err(stage("PCM attempt"))?;
     let absolute_output = std::path::absolute(&request.output).map_err(stage("PCM output path"))?;
-    let pair_stage = if paired {
-        Some(
-            tempfile::tempdir_in(
-                absolute_output
-                    .parent()
-                    .ok_or_else(|| PcmEncodeError::Encoding("PCM output directory required".into()))?,
+    if request.joc_layout == JocReconstructionLayout::Flat7x {
+        crate::encode_request::validate_flat7x_experimental_candidate_path(&absolute_output)
+            .map_err(stage("experimental Flat7x output"))?;
+    }
+    let pair_stage =
+        if paired {
+            Some(
+                tempfile::tempdir_in(absolute_output.parent().ok_or_else(|| {
+                    PcmEncodeError::Encoding("PCM output directory required".into())
+                })?)
+                .map_err(stage("pair staging directory"))?,
             )
-            .map_err(stage("pair staging directory"))?,
-        )
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     let candidate_path = pair_stage
         .as_ref()
         .map(|stage| stage.path().join("programme.candidate.ec3"));
@@ -304,7 +337,7 @@ fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, canc
         .map_err(PcmEncodeError::Encoding)?;
     let mut measured_pcm = Sha256::new();
     let mut measured_callbacks = 0;
-    report(EncodePhase::Metering,0,normal)?;
+    report(EncodePhase::Metering, 0, normal)?;
     loop {
         check_cancelled()?;
         let data = reader.read_frames(1536).map_err(stage("meter input"))?;
@@ -316,13 +349,15 @@ fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, canc
             .push_interleaved(&data)
             .map_err(stage("PCM measurement"))?;
         measured_callbacks += 1;
-        report(EncodePhase::Metering,measured_callbacks,normal)?;
+        report(EncodePhase::Metering, measured_callbacks, normal)?;
     }
     let (meter_reference, measurement) = meter.finish().map_err(stage("meter EOF"))?.into_parts();
     if meter_reference.generation().value() != normal + measurement.receipt().zero_drains()
         || meter_reference.state_sha256() != measurement.receipt().meter_terminal_sha256()
     {
-        return Err(PcmEncodeError::Encoding("incomplete PCM measurement".into()));
+        return Err(PcmEncodeError::Encoding(
+            "incomplete PCM measurement".into(),
+        ));
     }
     let mut owners = ChannelPcmSources::new(
         Arc::clone(&identity),
@@ -369,7 +404,7 @@ fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, canc
         let mut eof = ReaderEofMachine::cold();
         let mut rows = vec![vec![0u32; 1536]; width];
         let mut carrier_delay = FixedChannelCarrierDelay::default();
-        report(EncodePhase::Encoding,0,callbacks)?;
+        report(EncodePhase::Encoding, 0, callbacks)?;
         for index in 0..callbacks {
             check_cancelled()?;
             let callback = FrontendCallbackIndex::new(index as u32);
@@ -414,7 +449,9 @@ fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, canc
                         .map_err(stage("input EOF"))?
                         .is_empty()
                     {
-                        return Err(PcmEncodeError::Encoding("input exceeds admitted PCM extent".into()));
+                        return Err(PcmEncodeError::Encoding(
+                            "input exceeds admitted PCM extent".into(),
+                        ));
                     }
                     for row in &mut rows {
                         row.fill(0);
@@ -449,7 +486,9 @@ fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, canc
                 .stage(lineage, phase, &rows, providers.spatial_audio())
                 .map_err(stage("fixed spatial callback"))?;
             if frame.is_some() != (index >= 2) {
-                return Err(PcmEncodeError::Encoding("spatial source clock mismatch".into()));
+                return Err(PcmEncodeError::Encoding(
+                    "spatial source clock mismatch".into(),
+                ));
             }
             if let Some(frame) = frame {
                 let after = if let Some(mix) = &mix {
@@ -561,7 +600,7 @@ fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, canc
             if let Some(reader_after) = next_reader {
                 eof = reader_after.into_parts().0;
             }
-            report(EncodePhase::Encoding,index+1,callbacks)?;
+            report(EncodePhase::Encoding, index + 1, callbacks)?;
         }
         if eof.committed().source_cursor_samples() != count
             || eof.committed().remaining_cached_drains() != 0
@@ -590,8 +629,11 @@ fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, canc
             .map_err(stage("final output owner"))?;
         Ok(())
     })();
-    if attempt.is_err() {
-        staging.abandon_attempt();
+    if let Err(error) = attempt {
+        staging.discard_pcm_attempt().map_err(|cleanup| {
+            PcmEncodeError::Encoding(format!("{error}; removing partial output: {cleanup}"))
+        })?;
+        return Err(error);
     }
-    attempt
+    Ok(())
 }

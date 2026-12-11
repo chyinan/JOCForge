@@ -261,6 +261,22 @@ impl ProgrammeOutputStaging {
         }
     }
 
+    /// Releases this attempt's open staging file and removes its partial PCM output.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn discard_pcm_attempt(&mut self) -> std::io::Result<()> {
+        if let Some(mut owned) = self.inner.take() {
+            owned.abandon();
+            let path = owned.staging_path();
+            drop(owned);
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            }
+        } else {
+            Ok(())
+        }
+    }
+
     /// Appends one domain-approved Flat7x I0+D0 proposal through the existing atomic adapter.
     ///
     /// The proposal type carries F15's validated paired source receipts. The Flat7x CLI source
