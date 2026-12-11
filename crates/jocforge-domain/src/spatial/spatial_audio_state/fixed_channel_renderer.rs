@@ -84,10 +84,55 @@ impl FixedChannelFrame {
     }
 }
 
+/// The source axis of a file is bound to its whole resource. A live axis is bound to
+/// the epoch declaration and samples accepted for that callback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FixedChannelInputIdentity {
+    OfflineResource([u8; 32]),
+    StreamEpoch {
+        declaration_sha256: [u8; 32],
+        epoch: u64,
+    },
+}
+
+impl From<[u8; 32]> for FixedChannelInputIdentity {
+    fn from(digest: [u8; 32]) -> Self {
+        Self::OfflineResource(digest)
+    }
+}
+
+impl FixedChannelInputIdentity {
+    fn source_axis_digest(self, input: &ChannelBlock, phase: CallbackPhase) -> [u8; 32] {
+        match self {
+            Self::OfflineResource(digest) => digest,
+            Self::StreamEpoch {
+                declaration_sha256,
+                epoch,
+            } => {
+                use sha2::{Digest, Sha256};
+                let mut hash = Sha256::new();
+                hash.update(b"jocforge.live-pcm.callback.v1\0");
+                hash.update(declaration_sha256);
+                hash.update(epoch.to_le_bytes());
+                hash.update(input.lineage.callback_index().value().to_le_bytes());
+                hash.update([match phase {
+                    CallbackPhase::Normal => 0,
+                    CallbackPhase::CachedDrain => 1,
+                    CallbackPhase::FreshZeroInputDrain => 2,
+                }]);
+                for sample in &input.samples {
+                    hash.update(sample.to_le_bytes());
+                }
+                hash.finalize().into()
+            }
+        }
+    }
+}
+
 /// Owns the two-callback input delay, fixed-target reader and receiver for one PCM programme.
 pub struct FixedChannelRenderer {
     scene: ChannelScene,
-    source_sha256: [u8; 32],
+    source: FixedChannelInputIdentity,
     reader: ReaderTargetState,
     audio: SpatialAudioMachine,
     delay: VecDeque<ChannelBlock>,
@@ -97,7 +142,7 @@ impl FixedChannelRenderer {
     pub fn new(
         scene: ChannelScene,
         profile: EncodingProfile,
-        input_sha256: [u8; 32],
+        source: impl Into<FixedChannelInputIdentity>,
         trim: SurroundHeightTrim,
         object_count: JocObjectCount,
         strict_oamd: bool,
@@ -110,7 +155,7 @@ impl FixedChannelRenderer {
         reader.trim = MainTargetTrim::AfterFold(trim);
         Ok(Self {
             scene,
-            source_sha256: input_sha256,
+            source: source.into(),
             reader,
             audio,
             delay: VecDeque::with_capacity(DELAY_CALLBACKS),
@@ -150,7 +195,7 @@ impl FixedChannelRenderer {
             &self.reader,
             &self.scene,
             &lineage,
-            self.source_sha256,
+            self.source.source_axis_digest(&current, phase),
             previous,
             &current.samples,
         )
@@ -280,6 +325,53 @@ mod tests {
             AttemptId::new(1),
             FrontendCallbackIndex::new(0),
         )
+    }
+
+    #[test]
+    fn live_axis_binds_the_epoch_callback_phase_and_actual_samples() {
+        let scene =
+            ChannelScene::new(ChannelLayout::FiveOne, ChannelLayout::FiveOne.speakers()).unwrap();
+        let mut pcm = vec![vec![0; FRAME_SAMPLES]; scene.order().len()];
+        let block = ChannelBlock::from_pcm(&scene, lineage(), &pcm).unwrap();
+        let live = FixedChannelInputIdentity::StreamEpoch {
+            declaration_sha256: [3; 32],
+            epoch: 4,
+        };
+        let digest = live.source_axis_digest(&block, CallbackPhase::Normal);
+        assert_ne!(digest, [3; 32]);
+        assert_ne!(
+            digest,
+            live.source_axis_digest(&block, CallbackPhase::CachedDrain)
+        );
+        let next_epoch = FixedChannelInputIdentity::StreamEpoch {
+            declaration_sha256: [3; 32],
+            epoch: 5,
+        };
+        assert_ne!(
+            digest,
+            next_epoch.source_axis_digest(&block, CallbackPhase::Normal)
+        );
+        pcm[0][1] = 0.25f32.to_bits();
+        let changed = ChannelBlock::from_pcm(&scene, lineage(), &pcm).unwrap();
+        assert_ne!(
+            digest,
+            live.source_axis_digest(&changed, CallbackPhase::Normal)
+        );
+        let next = CallbackLineageIdentity::new(
+            lineage().programme_id().clone(),
+            lineage().attempt_id(),
+            FrontendCallbackIndex::new(1),
+        );
+        let next_block = ChannelBlock::from_pcm(&scene, next, &pcm).unwrap();
+        assert_ne!(
+            live.source_axis_digest(&changed, CallbackPhase::Normal),
+            live.source_axis_digest(&next_block, CallbackPhase::Normal)
+        );
+        assert_eq!(
+            FixedChannelInputIdentity::from([3; 32])
+                .source_axis_digest(&next_block, CallbackPhase::Normal),
+            [3; 32]
+        );
     }
 
     #[test]
