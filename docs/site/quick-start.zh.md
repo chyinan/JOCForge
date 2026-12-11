@@ -62,7 +62,7 @@ jocforge encode-pcm tone.pcm tone.ec3 --input-format f32le --sample-rate 48000 -
 
 对于 raw PCM，以及无声道掩码或掩码为零的 WAVE，`--channel-layout` 选择下表中的默认顺序。非零 WAVE 掩码按置位的比特从低到高定义轨道顺序。如果文件把后环绕放在侧环绕之前，可以用 `--channel-order FL,FR,FC,LFE,BL,BR,SL,SR,TFL,TFR,TBL,TBR` 指定 7.1.4 的实际顺序。文件同时有非零掩码时，声明必须与掩码逐轨相符。
 
-当 WAVE 的掩码或完整的 `--channel-order` 能唯一确定一种受支持的布局时，可以省略 `--channel-layout`。文件编码先按 BS.1770-4 测量节目响度，关闭对白检测。`--line-mode-drc-profile` 和 `--rf-mode-drc-profile` 分别设置线路和射频播放的动态范围控制。
+只有 WAVE 输入可以省略 `--channel-layout`，前提是非零声道掩码或完整的 `--channel-order` 能唯一确定一种受支持的布局。对于 raw PCM，即使给出了完整的 `--channel-order`，也必须指定 `--channel-layout`。文件编码先按 BS.1770-4 测量节目响度，关闭对白检测。`--line-mode-drc-profile` 和 `--rf-mode-drc-profile` 分别设置线路和射频播放的动态范围控制。
 
 | 布局 | FL,FR,FC,LFE,SL,SR 之后的默认轨道 |
 |---|---|
