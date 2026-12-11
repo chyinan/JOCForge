@@ -82,6 +82,8 @@ OpenJOC 自带的 5.1.2、7.1.2 预置在文件头和 CLI 中标为 TFL/TFR。�
 | 7.1.4 | 99.85% | 25.83 dB | 24.42 dB |
 | 9.1.6 | 99.81% | 25.83 dB | 23.62 dB |
 
+在计入编码延迟并调整起始增益的离线 Release 上，再次编码三份相同的分时节目。二进制 SHA-256 为 `2615a4b5f2160549dec3a3d1919e097e5caeefa0559f506f369200fb528e10c7`。六组对象渲染均逐路定位正确。原生 PCM 比旧版 ADM 对照多一个末 AU，按两者中较长的渲染长度比较，把较短一方的末尾补零。依次看 5.1.4、7.1.4 和 9.1.6，idx3 校正一个共同增益后的 SNR 为 29.12、43.09、27.30 dB，idx4 为 25.05、24.42、23.62 dB。
+
 另测 8、12 个 JOC coded objects 的离线配置。8 个槽覆盖 5.1、7.1、5.1.2。12 个槽再加入 5.1.4、7.1.2 和 7.1.4。上述输入各用 idx3 和 idx4，逐个独立编码分时标记与前左右反相波形，得到 36 份文件。18 个组合的逐路位置全部正确，最差目标能量份额为 99.84%。对象渲染后的左右反相相关系数均小于 −0.99999994，两路 RMS 均至少为 0.008868。两个 .2 布局仍按预置的实际顶中坐标比较。5.1.4 选择 8 个槽、9.1.6 选择 12 个槽均在场景准入报出容量不足。该项只覆盖上述 profile、信号和扬声器模式。
 
 ## 实时管道
@@ -95,7 +97,7 @@ OpenJOC 自带的 5.1.2、7.1.2 预置在文件头和 CLI 中标为 TFL/TFR。�
 | 9.1.6，idx3／1024 | 196,608 | 129 | 198,144 | 198,176 | 16/16 | −5.64 dB |
 | 9.1.6，idx4／1664 | 196,608 | 129 | 198,144 | 198,176 | 16/16 | 26.96 dB |
 
-同样经真实管道送入 4,608 帧输入，在最后一帧的中置放一个脉冲。四个组合均生成 4 个 AU，解码峰均落在索引 4,895，idx3、idx4 的峰值分别为 0.17029 和 0.17037。裸 EC-3 以完整 AU 传送采样，以上长度在末尾计入最后 AU 的填充。固定元数据的分时输出与离线预扫响度结果可以有电平差。
+同样经真实管道送入 4,608 帧输入，在最后一帧的中置放一个脉冲。四个组合均生成 4 个 AU，解码峰均落在索引 4,895，idx3、idx4 的峰值分别为 0.17029 和 0.17037。裸 EC-3 以完整 AU 传送采样，以上长度在末尾计入最后 AU 的填充。固定元数据的分时输出与离线预扫响度结果可以有电平差。[实时 API 性能测试](pcm-stream-performance.md)
 
 ## 帧、声道图和 CRC
 
@@ -157,5 +159,23 @@ Remove-Item Env:OPENJOC_POINT_PANNING -ErrorAction SilentlyContinue
 默认 9.1.6 对照的 `--require-routing` 返回 1，对象位置对照返回 0。返回值只判定逐时隙定位。可以用 `--case antiphase` 生成反相前左右，用 `silence` 生成全静音，用 `short --short-samples 1` 生成单帧输入。`beq-safe` 和 `beq` 使用相同的低频提升，前者留有余量，后者为超过满量程的浮点输入。
 
 复现原生 PCM 表时，将编码命令换为 `jocforge encode-pcm $source $stream --channel-layout 9.1.6 --joc-layout idx3 --data-rate 1024`。输出到新的文件。用 `openjoc inspect $stream --json` 读取 AU、子流和 JOC/OAMD。要在较大的输出布局验收输入，可在测量命令中写 `--layout 5.1.2 --render-layout 7.1.6`。脚本会在全部输出扬声器中寻找每个输入的能量峰。
+
+以下 Python 片段可复现固定元数据管道的扬声器测量。把上文生成的 9.1.6 文件放在当前目录并命名为 `probe.wav`。随后用同样的 OpenJOC 命令比较 `live.ec3`。
+
+```python
+import subprocess
+import soundfile as sf
+
+samples, rate = sf.read("probe.wav", dtype="int32", always_2d=True)
+raw = samples.astype("<i4").view("u1").reshape(len(samples), 16, 4)[:, :, 1:].tobytes()
+with open("live.ec3", "wb") as output:
+    subprocess.run(
+        ["jocforge", "encode-pcm", "-", "-", "--input-format", "s24le",
+         "--sample-rate", str(rate), "--channel-layout", "9.1.6",
+         "--joc-layout", "idx4", "--total-rate", "1664", "--custom-dialnorm=-24",
+         "--line-mode-drc-profile", "none", "--rf-mode-drc-profile", "none"],
+        input=raw, stdout=output, check=True,
+    )
+```
 
 本节记录软件解码器的扬声器输出。实机 AVR 的扬声器定位、监听和响度需要另行测量。
