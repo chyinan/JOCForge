@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use timer::{TimerState, encode_id1_payload};
 
 use super::{
-    id1_configuration::Id1MeasurementConfiguration,
+    id1_configuration::{Id1MeasurementConfiguration, Id1ProgrammeConfiguration},
     metadata_bodies::{MetadataBodiesLineage, MetadataBodiesProposal},
 };
 use crate::joc::id14_body::Id14ProducerProvenance;
@@ -756,8 +756,8 @@ impl MetadataSourceProposal {
         &self.receipt
     }
 
-    /// Returns the measurement-bound ID1 configuration retained by this source owner proposal.
-    pub const fn id1_configuration(&self) -> &Id1MeasurementConfiguration {
+    /// Returns the measured or caller-declared ID1 origin retained by this source proposal.
+    pub const fn id1_configuration(&self) -> &Id1ProgrammeConfiguration {
         &self.after_owner.id1_configuration
     }
 
@@ -1720,8 +1720,8 @@ impl PendingPayload {
 pub struct MetadataOwner {
     programme_id: ProgrammeId,
     attempt: AttemptId,
-    expected_sources: u64,
-    id1_configuration: Id1MeasurementConfiguration,
+    expected_sources: Option<u64>,
+    id1_configuration: Id1ProgrammeConfiguration,
     provider_file: Vec<u8>,
     wrapper_file: Vec<u8>,
     provider_sha256: [u8; 32],
@@ -1744,7 +1744,7 @@ impl MetadataOwner {
         wrapper_file: &[u8],
     ) -> Result<Self, MetadataOwnerError> {
         Self::new_with_wrapper_profile(
-            id1_configuration,
+            id1_configuration.into(),
             expected_sources,
             provider_file,
             wrapper_file,
@@ -1754,8 +1754,8 @@ impl MetadataOwner {
 
     /// Creates fresh F13 state using the wrapper values selected by the resolved programme.
     pub fn new_for_profile(
-        id1_configuration: Id1MeasurementConfiguration,
-        expected_sources: u64,
+        id1_configuration: impl Into<Id1ProgrammeConfiguration>,
+        expected_sources: impl Into<Option<u64>>,
         provider_file: &[u8],
         wrapper_file: &[u8],
         profile: ResolvedEncodingProfile,
@@ -1772,7 +1772,7 @@ impl MetadataOwner {
             MetadataWrapperProfile::Selected
         };
         Self::new_with_wrapper_profile(
-            id1_configuration,
+            id1_configuration.into(),
             expected_sources,
             provider_file,
             wrapper_file,
@@ -1781,8 +1781,8 @@ impl MetadataOwner {
     }
 
     fn new_with_wrapper_profile(
-        id1_configuration: Id1MeasurementConfiguration,
-        expected_sources: u64,
+        id1_configuration: Id1ProgrammeConfiguration,
+        expected_sources: impl Into<Option<u64>>,
         provider_file: &[u8],
         wrapper_file: &[u8],
         wrapper_profile: MetadataWrapperProfile,
@@ -1829,7 +1829,7 @@ impl MetadataOwner {
         Ok(Self {
             programme_id: id1_configuration.programme_id().clone(),
             attempt: id1_configuration.attempt(),
-            expected_sources,
+            expected_sources: expected_sources.into(),
             id1_configuration,
             provider_file: provider.provider_file,
             wrapper_file: provider.wrapper_file,
@@ -2025,7 +2025,9 @@ impl MetadataOwner {
         }
 
         let source = call.source_index.value();
-        if source != self.state.next_source_index || source >= self.expected_sources {
+        if source != self.state.next_source_index
+            || self.expected_sources.is_some_and(|count| source >= count)
+        {
             return Err(MetadataOwnerError::SourceOrder);
         }
         if call.dispatch.value() != source + 1 {
@@ -2380,7 +2382,10 @@ impl MetadataOwner {
         if self.state.finalized {
             return Err(MetadataOwnerError::Finalized);
         }
-        if actual_sources != self.expected_sources || actual_sources != self.state.next_source_index
+        if self
+            .expected_sources
+            .is_some_and(|count| actual_sources != count)
+            || actual_sources != self.state.next_source_index
         {
             self.retired = true;
             return Err(MetadataOwnerError::EofSourceCount);
@@ -2427,8 +2432,9 @@ impl MetadataOwner {
     pub fn reset_for_attempt(
         &self,
         attempt: AttemptId,
-        id1_configuration: Id1MeasurementConfiguration,
+        id1_configuration: impl Into<Id1ProgrammeConfiguration>,
     ) -> Result<Self, MetadataOwnerError> {
+        let id1_configuration = id1_configuration.into();
         let expected_attempt = self
             .attempt
             .value()
@@ -2693,7 +2699,9 @@ impl MetadataEofProposal {
         if current_before_state != self.before_state || before.state.as_json() != self.before {
             return Err(MetadataEofHandoffError::BeforeStateMismatch);
         }
-        if self.expected_sources != before.expected_sources
+        if before
+            .expected_sources
+            .is_some_and(|count| self.expected_sources != count)
             || before.state.next_source_index != self.expected_sources
         {
             return Err(MetadataEofHandoffError::BeforeSourceCountMismatch);
@@ -2749,7 +2757,7 @@ impl MetadataEofProposal {
         let after_owner = MetadataOwner {
             programme_id,
             attempt,
-            expected_sources,
+            expected_sources: Some(expected_sources),
             id1_configuration: before.id1_configuration.clone(),
             provider_file: before.provider_file.clone(),
             wrapper_file: before.wrapper_file.clone(),

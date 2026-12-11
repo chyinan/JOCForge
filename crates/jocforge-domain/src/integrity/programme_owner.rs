@@ -930,7 +930,7 @@ pub struct IntegrityProgrammeOwner {
     programme_id: String,
     attempt: u64,
     codec_rate: crate::profile::CodecRateProfile,
-    expected_source_count: u64,
+    expected_source_count: Option<u64>,
     retired: bool,
 }
 
@@ -966,7 +966,7 @@ impl IntegrityProgrammeOwner {
     pub fn cold_from_provider_for_rate(
         programme_id: &str,
         attempt: u64,
-        expected_source_count: u64,
+        expected_source_count: impl Into<Option<u64>>,
         provider: &KeylessIntegrityProvider,
         codec_rate: crate::profile::CodecRateProfile,
     ) -> Result<Self, IntegrityError> {
@@ -990,7 +990,7 @@ impl IntegrityProgrammeOwner {
             programme_id: programme_id.to_owned(),
             attempt,
             codec_rate,
-            expected_source_count,
+            expected_source_count: expected_source_count.into(),
             retired: false,
         })
     }
@@ -1512,6 +1512,14 @@ impl IntegrityProgrammeOwner {
 
     /// EOF commits only the finalized flag and generation after the exact source count is reached.
     pub fn finalize(&mut self) -> Result<(), IntegrityError> {
+        let expected = self
+            .expected_source_count
+            .ok_or_else(|| IntegrityError::new(IntegrityErrorCode::IncompleteFinalize))?;
+        self.finalize_at(expected)
+    }
+
+    /// Closes a live source ledger at the actual count declared by the programme EOF transaction.
+    pub fn finalize_at(&mut self, expected_sources: u64) -> Result<(), IntegrityError> {
         if self.retired {
             return Err(IntegrityError::new(IntegrityErrorCode::AttemptRetired));
         }
@@ -1519,10 +1527,11 @@ impl IntegrityProgrammeOwner {
             self.retired = true;
             return Err(IntegrityError::new(IntegrityErrorCode::AlreadyFinalized));
         }
-        let expected_published = self
+        let expected_published = expected_sources.saturating_sub(SUPPRESSED_SOURCE_COUNT);
+        if self
             .expected_source_count
-            .saturating_sub(SUPPRESSED_SOURCE_COUNT);
-        if self.state.next_source_index.value() != self.expected_source_count
+            .is_some_and(|limit| limit != expected_sources)
+            || self.state.next_source_index.value() != expected_sources
             || self.state.published_au_count != expected_published
         {
             self.retired = true;
@@ -1908,7 +1917,9 @@ fn validate_identity(
     }
     let source_index = identity.source_index.value();
     if source_index != owner.state.next_source_index.value()
-        || source_index >= owner.expected_source_count
+        || owner
+            .expected_source_count
+            .is_some_and(|limit| source_index >= limit)
     {
         return Err(IntegrityError::new(IntegrityErrorCode::SourceOrder));
     }

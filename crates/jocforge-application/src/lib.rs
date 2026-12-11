@@ -39,6 +39,9 @@ use jocforge_domain::meter::prepared_job_identity::{
     PreparedAdmGraphProvenance as DomainAdmGraphProvenance, PreparedInputResourceIdentity,
     PreparedJobInputIdentity, PreparedJobInputIdentityError,
 };
+pub use jocforge_domain::programme_metadata::{
+    DeclaredMetadataError, DeclaredProgrammeMetadata, ProgrammeMetadataOrigin,
+};
 use jocforge_domain::spatial::{
     installed48_source_map::build_meter_installed48_source_map,
     selected_p11_geometry::SelectedP11Geometry,
@@ -60,6 +63,7 @@ use std::sync::Arc;
 mod worker;
 
 pub mod channel_pcm_source;
+pub mod channel_stream_output;
 pub mod codec_source_bridge;
 pub mod drc_source_bridge;
 pub mod flat7x_pair_integrity;

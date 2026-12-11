@@ -499,6 +499,13 @@ pub struct SelectedJobConfiguration {
 pub struct CustomDialnorm(u8);
 
 impl CustomDialnorm {
+    /// Validates an explicit programme dialnorm in decibels.
+    pub fn from_decibels(value: i8) -> Option<Self> {
+        (-31..=-1)
+            .contains(&value)
+            .then(|| Self(value.unsigned_abs()))
+    }
+
     fn parse(text: &str) -> Result<Option<Self>, JobConfigurationError> {
         match text.trim().parse::<i8>() {
             Ok(0) => Ok(None),

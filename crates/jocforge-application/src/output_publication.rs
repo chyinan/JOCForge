@@ -116,6 +116,7 @@ const ETSI_EMDF_PROVIDER_CANONICAL_UTF8: &str = "{\"emdf_carriage_mode\":\"etsi_
 
 // This private plan boundary accepts only owner-validated provider values and parent preflight.
 mod plan_admission;
+pub use plan_admission::StreamSourcePlan;
 
 use super::PreparedJobInput;
 use crate::flat7x_pair_output::Flat7xPcmPairF15Candidate;
@@ -1063,6 +1064,28 @@ fn prepare_output_source_for_identity(
     metadata: &MetadataSourceProposal,
     candidate: &SelectedSourceFrameCandidate<'_>,
 ) -> Result<ProgrammeOutputSourceProposal, OutputPublicationPreparationError> {
+    if programme != output_root.programme_id()
+        || source_samples != output_root.output_configuration().source_samples()
+    {
+        return Err(OutputPublicationPreparationError::PreparedInputMismatch);
+    }
+    validate_frame_for_input(programme, prepared_identity, metadata, candidate)?;
+    let frame = candidate.frame();
+    prepare_output_source_for_frame(
+        output_root,
+        metadata,
+        frame.source_index(),
+        frame.frame_bytes(),
+    )
+}
+
+/// Checks the common source, metadata and frame evidence before either publication path.
+pub(crate) fn validate_frame_for_input(
+    programme: &ProgrammeId,
+    prepared_identity: &Arc<PreparedJobInputIdentity>,
+    metadata: &MetadataSourceProposal,
+    candidate: &SelectedSourceFrameCandidate<'_>,
+) -> Result<(), OutputPublicationPreparationError> {
     let numeric_plan = candidate.numeric_plan_receipt();
     let source_identity = numeric_plan.identity();
     let source_key = source_identity.source_stage_key();
@@ -1077,9 +1100,7 @@ fn prepare_output_source_for_identity(
         || source_key.attempt_id() != metadata.bodies_lineage().attempt()
         || source_key.source_index() != metadata.bodies_lineage().source_index()
         || Some(source_key.transaction_id()) != metadata.consumer_transaction_id()
-        || programme != output_root.programme_id()
         || programme != metadata.bodies_lineage().programme_id()
-        || source_samples != output_root.output_configuration().source_samples()
     {
         return Err(OutputPublicationPreparationError::PreparedInputMismatch);
     }
@@ -1103,12 +1124,7 @@ fn prepare_output_source_for_identity(
         return Err(OutputPublicationPreparationError::CodecCandidateIntegrity);
     }
 
-    prepare_output_source_for_frame(
-        output_root,
-        metadata,
-        frame.source_index(),
-        frame.frame_bytes(),
-    )
+    Ok(())
 }
 
 /// Prepares the generic OutputOwner transition from the validated Flat7x F15 pair candidate.
@@ -1210,15 +1226,10 @@ fn au_for_source(source_index: CodecSourceIndex) -> Result<Option<PublishedAuInd
     }
 }
 
-/// Binds metadata EOF's exact pending-writer disposition to the runtime output
-/// plan before creating a terminal F15P proposal. No queue is popped or flushed.
-pub fn prepare_output_finalize(
-    output_root: &ProgrammeOutputBinding,
+pub(crate) fn validate_eof_writer_dispositions(
+    expected_sources: u64,
     metadata_eof: &MetadataEofProposal,
-) -> Result<ProgrammeOutputFinalizeProposal, OutputPublicationPreparationError> {
-    output_root.validate_lineage(metadata_eof.programme_id(), metadata_eof.attempt())?;
-    let output_owner = output_root.output_owner();
-    let expected_sources = output_owner.configuration().expected_sources();
+) -> Result<(), OutputPublicationPreparationError> {
     let ordinary_tail = expected_sources
         .checked_sub(1)
         .ok_or(OutputPublicationPreparationError::MetadataEofDisposition)?;
@@ -1240,7 +1251,7 @@ pub fn prepare_output_finalize(
         .sort_by_key(|(queue_id, writer, disposition)| (*queue_id, writer.value(), *disposition));
     actual_pending
         .sort_by_key(|(queue_id, writer, disposition)| (*queue_id, writer.value(), *disposition));
-    if metadata_eof.expected_sources() != output_owner.configuration().expected_sources()
+    if metadata_eof.expected_sources() != expected_sources
         || !metadata_eof.after_is_finalized()
         || !metadata_eof.queues_are_empty()
         || !metadata_eof.pending_writers_are_drop_at_done()
@@ -1248,6 +1259,19 @@ pub fn prepare_output_finalize(
     {
         return Err(OutputPublicationPreparationError::MetadataEofDisposition);
     }
+    Ok(())
+}
+
+/// Binds metadata EOF's exact pending-writer disposition to the runtime output
+/// plan before creating a terminal F15P proposal. No queue is popped or flushed.
+pub fn prepare_output_finalize(
+    output_root: &ProgrammeOutputBinding,
+    metadata_eof: &MetadataEofProposal,
+) -> Result<ProgrammeOutputFinalizeProposal, OutputPublicationPreparationError> {
+    output_root.validate_lineage(metadata_eof.programme_id(), metadata_eof.attempt())?;
+    let output_owner = output_root.output_owner();
+    let expected_sources = output_owner.configuration().expected_sources();
+    validate_eof_writer_dispositions(expected_sources, metadata_eof)?;
     let proposal = output_owner
         .prepare_finalize()
         .map_err(OutputPublicationPreparationError::OutputOwner)?;

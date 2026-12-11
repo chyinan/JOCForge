@@ -556,7 +556,7 @@ struct F15PlanParentContext {
     profile_dimensions: EncodingProfile,
     resolved_profile: ResolvedEncodingProfile,
     dependency_manifest_identity: F15DependencyManifestIdentity,
-    source_samples: u64,
+    source_samples: Option<u64>,
 }
 
 impl F15PlanParentContext {
@@ -584,7 +584,7 @@ impl F15PlanParentContext {
         programme_id: ProgrammeId,
         prepared_input_identity: Arc<PreparedJobInputIdentity>,
         authored_input: AuthoredInputProfile,
-        source_samples: u64,
+        source_samples: impl Into<Option<u64>>,
         resolved_profile: ResolvedEncodingProfile,
     ) -> Result<Self, F15PlanAdmissionError> {
         let profile_dimensions =
@@ -608,7 +608,7 @@ impl F15PlanParentContext {
             profile_dimensions,
             resolved_profile,
             dependency_manifest_identity: F15DependencyManifestIdentity::selected(),
-            source_samples,
+            source_samples: source_samples.into(),
         })
     }
 
@@ -617,7 +617,7 @@ impl F15PlanParentContext {
         programme_id: ProgrammeId,
         prepared_input_identity: Arc<PreparedJobInputIdentity>,
         profile_dimensions: EncodingProfile,
-        source_samples: u64,
+        source_samples: impl Into<Option<u64>>,
     ) -> Result<Self, F15PlanAdmissionError> {
         let resolved_profile = resolve_selected_profile(&profile_dimensions)
             .map_err(F15PlanAdmissionError::Profile)?;
@@ -627,7 +627,7 @@ impl F15PlanParentContext {
             profile_dimensions,
             resolved_profile,
             dependency_manifest_identity: F15DependencyManifestIdentity::selected(),
-            source_samples,
+            source_samples: source_samples.into(),
         })
     }
 
@@ -1060,23 +1060,15 @@ fn load_selected_owner_admissions(
     })
 }
 
-/// Parent-only admission gate. No runtime receipt is constructed here; every
-/// present role must already carry the owning validator's typed loaded value.
-fn admit_validated_encoding_plan<
-    CodecValue: F15RoleValidatedValue<CodecF12Role>,
-    JocValue: F15RoleValidatedValue<JocF05JlRole>,
-    MetadataValue: F15RoleValidatedValue<F13MetadataRole>,
-    IntegrityValue: F15RoleValidatedValue<F14IntegrityRole>,
+fn validate_source_providers<
+    C: F15RoleValidatedValue<CodecF12Role>,
+    J: F15RoleValidatedValue<JocF05JlRole>,
+    M: F15RoleValidatedValue<F13MetadataRole>,
+    I: F15RoleValidatedValue<F14IntegrityRole>,
 >(
-    context: F15PlanParentContext,
-    current_attempt: AttemptId,
-    current_staging_owner: &OutputStagingOwnerId,
-    admissions: F15ProviderAdmissionCandidates<CodecValue, JocValue, MetadataValue, IntegrityValue>,
-    destination: Option<ParentValidatedDestinationCapability>,
-) -> Result<
-    ValidatedEncodingPlan<CodecValue, JocValue, MetadataValue, IntegrityValue>,
-    F15PlanAdmissionError,
-> {
+    context: &F15PlanParentContext,
+    admissions: F15ProviderAdmissionCandidates<C, J, M, I>,
+) -> Result<ValidatedF15ProviderAdmissions<C, J, M, I>, F15PlanAdmissionError> {
     if context.dependency_manifest_identity != F15DependencyManifestIdentity::selected() {
         return Err(F15PlanAdmissionError::ApprovedDependencyManifestMismatch);
     }
@@ -1104,11 +1096,82 @@ fn admit_validated_encoding_plan<
                 F15ProviderRole::F14Integrity,
             ))?;
 
-    validate_owner_binding(F15ProviderRole::CodecF12, &codec_f12, &context)?;
-    validate_owner_binding(F15ProviderRole::JocF05Jl, &joc_f05jl, &context)?;
-    validate_owner_binding(F15ProviderRole::F13Metadata, &f13_metadata, &context)?;
-    validate_owner_binding(F15ProviderRole::F14Integrity, &f14_integrity, &context)?;
+    validate_owner_binding(F15ProviderRole::CodecF12, &codec_f12, context)?;
+    validate_owner_binding(F15ProviderRole::JocF05Jl, &joc_f05jl, context)?;
+    validate_owner_binding(F15ProviderRole::F13Metadata, &f13_metadata, context)?;
+    validate_owner_binding(F15ProviderRole::F14Integrity, &f14_integrity, context)?;
 
+    Ok(ValidatedF15ProviderAdmissions {
+        codec_f12,
+        joc_f05jl,
+        f13_metadata,
+        f14_integrity,
+    })
+}
+
+/// Source providers admitted against a live session descriptor and output profile.
+pub struct StreamSourcePlan {
+    providers: ValidatedF15ProviderAdmissions<
+        CodecF12ProviderValue,
+        JocF05JlProviderValue,
+        F13MetadataProviderValue,
+        F14IntegrityProviderValue,
+    >,
+}
+
+impl StreamSourcePlan {
+    pub fn new(
+        programme: &ProgrammeId,
+        attempt: AttemptId,
+        identity: &Arc<PreparedJobInputIdentity>,
+        profile: ResolvedEncodingProfile,
+    ) -> Result<Self, String> {
+        if !identity.matches_live_programme(programme, attempt) {
+            return Err("live source programme or attempt mismatch".into());
+        }
+        let context = F15PlanParentContext::from_input(
+            programme.clone(),
+            Arc::clone(identity),
+            AuthoredInputProfile::FixedLayoutPcmAt48Khz,
+            None,
+            profile,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let candidates = load_selected_owner_admissions(&context).map_err(|e| format!("{e:?}"))?;
+        let providers =
+            validate_source_providers(&context, candidates).map_err(|e| format!("{e:?}"))?;
+        Ok(Self { providers })
+    }
+
+    pub fn source_providers(&self) -> super::AdmittedSourceProviders<'_> {
+        super::AdmittedSourceProviders {
+            bap: &self.providers.codec_f12.value.bap,
+            fit_score: &self.providers.joc_f05jl.value.fit_score,
+            representation_retry: &self.providers.joc_f05jl.value.representation_retry,
+            metadata_owner: &self.providers.f13_metadata.value.metadata_owner,
+            keyless_integrity: &self.providers.f14_integrity.value.provider,
+        }
+    }
+}
+
+/// Parent-only admission gate. No runtime receipt is constructed here; every
+/// present role must already carry the owning validator's typed loaded value.
+fn admit_validated_encoding_plan<
+    CodecValue: F15RoleValidatedValue<CodecF12Role>,
+    JocValue: F15RoleValidatedValue<JocF05JlRole>,
+    MetadataValue: F15RoleValidatedValue<F13MetadataRole>,
+    IntegrityValue: F15RoleValidatedValue<F14IntegrityRole>,
+>(
+    context: F15PlanParentContext,
+    current_attempt: AttemptId,
+    current_staging_owner: &OutputStagingOwnerId,
+    admissions: F15ProviderAdmissionCandidates<CodecValue, JocValue, MetadataValue, IntegrityValue>,
+    destination: Option<ParentValidatedDestinationCapability>,
+) -> Result<
+    ValidatedEncodingPlan<CodecValue, JocValue, MetadataValue, IntegrityValue>,
+    F15PlanAdmissionError,
+> {
+    let providers = validate_source_providers(&context, admissions)?;
     let destination = destination.ok_or(F15PlanAdmissionError::DestinationCapabilityMissing)?;
     if destination.programme_id != context.programme_id {
         return Err(F15PlanAdmissionError::DestinationProgrammeMismatch);
@@ -1127,13 +1190,21 @@ fn admit_validated_encoding_plan<
         return Err(F15PlanAdmissionError::InvalidFinalDestinationIdentity);
     }
 
-    let sample_count =
-        AdmSampleCount::new(context.source_samples).map_err(|error| match error {
-            ClockError::ZeroSampleCount => F15PlanAdmissionError::ZeroSampleCount,
-            ClockError::ArithmeticOverflow => F15PlanAdmissionError::ArithmeticOverflow,
-        })?;
-    let counts =
-        programme_counts(sample_count).map_err(|_| F15PlanAdmissionError::ArithmeticOverflow)?;
+    let source_samples = context
+        .source_samples
+        .ok_or(F15PlanAdmissionError::ZeroSampleCount)?;
+    let sample_count = AdmSampleCount::new(source_samples).map_err(|error| match error {
+        ClockError::ZeroSampleCount => F15PlanAdmissionError::ZeroSampleCount,
+        ClockError::ArithmeticOverflow => F15PlanAdmissionError::ArithmeticOverflow,
+    })?;
+    let fixed_pcm =
+        context.profile_dimensions.authored_input() == AuthoredInputProfile::FixedLayoutPcmAt48Khz;
+    let counts = if fixed_pcm {
+        jocforge_domain::timeline::pcm_programme_counts(sample_count)
+    } else {
+        programme_counts(sample_count)
+    }
+    .map_err(|_| F15PlanAdmissionError::ArithmeticOverflow)?;
     let projection = SelectedOutputProviderProjection::project_selected_f15_output_provider(
         context.resolved_profile,
     )
@@ -1149,11 +1220,16 @@ fn admit_validated_encoding_plan<
         .filter(|value| !value.is_empty())
         .ok_or(F15PlanAdmissionError::InvalidFinalDestinationIdentity)?;
     let attempt_label = current_attempt.value().to_string();
-    let output_configuration = super::OutputConfiguration::new(
+    let configure_output = if fixed_pcm {
+        super::OutputConfiguration::for_fixed_pcm
+    } else {
+        super::OutputConfiguration::new
+    };
+    let output_configuration = configure_output(
         projection.output_provider().clone(),
         &attempt_label,
         product_name,
-        context.source_samples,
+        source_samples,
     )
     .map_err(|error| {
         F15PlanAdmissionError::OutputConfiguration(OutputRootBindingError::OutputOwner(error))
@@ -1192,12 +1268,7 @@ fn admit_validated_encoding_plan<
         profile_dimensions: context.profile_dimensions,
         resolved_profile: context.resolved_profile,
         dependency_manifest_identity: context.dependency_manifest_identity,
-        providers: ValidatedF15ProviderAdmissions {
-            codec_f12,
-            joc_f05jl,
-            f13_metadata,
-            f14_integrity,
-        },
+        providers,
         destination,
         extents: F15DynamicExtents {
             programme_counts: counts,

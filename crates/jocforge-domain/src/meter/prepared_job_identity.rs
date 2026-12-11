@@ -6,6 +6,7 @@ use crate::frontend::{
     job_configuration::{CustomDialnorm, SelectedDrcProfile, SelectedInputKind},
     pcm_format::{PcmContainer, PcmSampleFormat},
 };
+use crate::transaction::{AttemptId, ProgrammeId};
 use sha2::{Digest, Sha256};
 
 /// Identity of the complete validated resource snapshot shared by meter and main.
@@ -169,6 +170,7 @@ pub enum PreparedJobInputIdentityError {
     InputKindMismatch,
     InvalidPcmExtent,
     InvalidPcmFormat,
+    InvalidProgrammeMetadata,
     GraphResourceMismatch,
     ChunkIdentityMismatch,
     ChunkSpanOverflow,
@@ -242,8 +244,25 @@ impl PreparedPcmProvenance {
     }
 }
 
+#[derive(Clone, Debug)]
+struct StreamScene(ChannelScene);
+
+impl PartialEq for StreamScene {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.layout() == other.0.layout() && self.0.order() == other.0.order()
+    }
+}
+impl Eq for StreamScene {}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum InputProvenance {
+    Stream {
+        scene: StreamScene,
+        programme: ProgrammeId,
+        attempt: AttemptId,
+        epoch: u64,
+        drc_profiles: [SelectedDrcProfile; 2],
+    },
     Adm(PreparedAdmGraphProvenance),
     Pcm {
         source: PreparedPcmProvenance,
@@ -345,6 +364,83 @@ impl PreparedJobInputIdentity {
         })
     }
 
+    /// Admits a live 48 kHz f32 speaker stream. Its resource identity covers the
+    /// immutable epoch declaration; accepted sample extents advance at the callback boundary.
+    pub fn for_pcm_stream(
+        programme: ProgrammeId,
+        attempt: AttemptId,
+        epoch: u64,
+        scene: &ChannelScene,
+        dialnorm_db: i8,
+        drc_profiles: [SelectedDrcProfile; 2],
+    ) -> Result<Self, PreparedJobInputIdentityError> {
+        let dialnorm = CustomDialnorm::from_decibels(dialnorm_db)
+            .ok_or(PreparedJobInputIdentityError::InvalidProgrammeMetadata)?;
+        if drc_profiles.contains(&SelectedDrcProfile::Speech) {
+            return Err(PreparedJobInputIdentityError::InvalidProgrammeMetadata);
+        }
+        let mut descriptor = b"jocforge.fixed-pcm.epoch.v1\0".to_vec();
+        descriptor.extend_from_slice(programme.as_str().as_bytes());
+        descriptor.push(0);
+        descriptor.extend_from_slice(&attempt.value().to_le_bytes());
+        descriptor.extend_from_slice(&epoch.to_le_bytes());
+        descriptor.extend_from_slice(CHANNEL_SCENE_SCHEMA.as_bytes());
+        descriptor.push(0);
+        descriptor.extend_from_slice(scene.layout().label().as_bytes());
+        descriptor.push(0);
+        for role in scene.order() {
+            descriptor.extend_from_slice(role.label().as_bytes());
+            descriptor.push(0);
+        }
+        let resource = PreparedInputResourceIdentity::new(
+            Sha256::digest(&descriptor).into(),
+            descriptor.len() as u64,
+        );
+        let mut config = Sha256::new();
+        config.update(b"jocforge.fixed-pcm.live.config.v1\0f32-48000\0declared-dialnorm\0");
+        config.update(resource.input_sha256());
+        config.update([dialnorm.code()]);
+        for profile in drc_profiles {
+            config.update(profile.xml_value().as_bytes());
+            config.update([0]);
+        }
+        Ok(Self {
+            resource,
+            normalized_configuration: NormalizedJobConfigurationIdentity {
+                config_sha256: config.finalize().into(),
+                job_xml_sha256: None,
+                selected_input_kind: SelectedInputKind::FixedPcm,
+                custom_dialnorm: Some(dialnorm),
+            },
+            provenance: InputProvenance::Stream {
+                scene: StreamScene(scene.clone()),
+                programme,
+                attempt,
+                epoch,
+                drc_profiles,
+            },
+        })
+    }
+
+    pub const fn is_live_pcm(&self) -> bool {
+        matches!(&self.provenance, InputProvenance::Stream { .. })
+    }
+
+    pub const fn live_pcm_epoch(&self) -> Option<u64> {
+        match self.provenance {
+            InputProvenance::Stream { epoch, .. } => Some(epoch),
+            _ => None,
+        }
+    }
+
+    pub fn matches_live_programme(
+        &self,
+        expected: &ProgrammeId,
+        expected_attempt: AttemptId,
+    ) -> bool {
+        matches!(&self.provenance, InputProvenance::Stream { programme, attempt, .. } if programme == expected && *attempt == expected_attempt)
+    }
+
     pub const fn resource(&self) -> PreparedInputResourceIdentity {
         self.resource
     }
@@ -356,22 +452,32 @@ impl PreparedJobInputIdentity {
     pub const fn graph_provenance(&self) -> Option<&PreparedAdmGraphProvenance> {
         match &self.provenance {
             InputProvenance::Adm(graph) => Some(graph),
-            InputProvenance::Pcm { .. } => None,
+            InputProvenance::Pcm { .. } | InputProvenance::Stream { .. } => None,
+        }
+    }
+
+    /// Physical roles and their stationary targets for an admitted file or stream epoch.
+    pub const fn pcm_scene(&self) -> Option<&ChannelScene> {
+        match &self.provenance {
+            InputProvenance::Pcm { source, .. } => Some(source.scene()),
+            InputProvenance::Stream { scene, .. } => Some(&scene.0),
+            _ => None,
         }
     }
 
     pub const fn pcm_provenance(&self) -> Option<&PreparedPcmProvenance> {
         match &self.provenance {
             InputProvenance::Pcm { source, .. } => Some(source),
-            InputProvenance::Adm(_) => None,
+            _ => None,
         }
     }
 
     /// The line and RF settings included in the fixed-layout measurement configuration.
     pub const fn pcm_drc_profiles(&self) -> Option<[SelectedDrcProfile; 2]> {
         match &self.provenance {
-            InputProvenance::Pcm { drc_profiles, .. } => Some(*drc_profiles),
-            InputProvenance::Adm(_) => None,
+            InputProvenance::Pcm { drc_profiles, .. }
+            | InputProvenance::Stream { drc_profiles, .. } => Some(*drc_profiles),
+            _ => None,
         }
     }
 }
