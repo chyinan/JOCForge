@@ -390,7 +390,7 @@ fn mantissa_field_limits(
             } else if bap == 5 {
                 14
             } else {
-                (1_u16 << width) - 1
+                u16::MAX >> (16 - width)
             };
             fields[index] = Some((width, max_code));
         }
@@ -506,6 +506,14 @@ mod tests {
     const BAP_PROVIDER: &[u8] = include_bytes!(
         "../../../outputs/IMPLEMENTER_SUPPLEMENTS/CODEC-PUBLIC-BAP-PROVIDER-V1/public-bap-48k-v1.json"
     );
+
+    #[test]
+    fn sixteen_bit_mantissa_accepts_the_full_code_range() {
+        let mut baps = [[0; super::FULLBAND_ENDMANT]; super::FULLBAND_CHANNELS];
+        baps[0][0] = 15;
+        let fields = super::mantissa_field_limits(&baps, [0; super::LFE_ENDMANT]).unwrap();
+        assert_eq!(fields, [(16, u16::MAX)]);
+    }
 
     fn synthetic_input() -> Ac3AudioBlockInput<'static> {
         let mut fullband = [Ac3PcmBlockWindow {
