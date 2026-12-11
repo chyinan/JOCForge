@@ -6,7 +6,7 @@ use std::{collections::VecDeque, fmt, sync::Arc};
 use super::{
     SelectedJocQmfProjection, SpatialAudioAfterProposal, SpatialAudioError,
     SpatialAudioJoinMetadata, SpatialAudioMachine, SpatialAudioState,
-    spatial_audio_composer::{ReaderAttemptBinding, project_receiver_rows},
+    spatial_audio_composer::{InitialTargetGains, ReaderAttemptBinding, project_receiver_rows},
 };
 use crate::{
     frontend::{
@@ -189,6 +189,7 @@ impl FixedChannelRenderer {
                 callback,
                 delayed.lineage.callback_index(),
                 &delayed.samples,
+                InitialTargetGains::FixedSpeakerPositions,
                 &receipt,
                 attempt,
                 providers.spatial_audio_joc_providers(),
@@ -279,6 +280,32 @@ mod tests {
             AttemptId::new(1),
             FrontendCallbackIndex::new(0),
         )
+    }
+
+    #[test]
+    fn first_receiver_block_starts_at_the_declared_speaker_gains() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let layout = ChannelLayout::SevenOneFour;
+            let scene = ChannelScene::new(layout, layout.speakers()).unwrap();
+            let providers = crate::spatial::production_callback::selected_audio_provider_bundle::tests::selected_bundle();
+            let mut renderer = FixedChannelRenderer::new(scene, EncodingProfile::selected(), [1; 32], SurroundHeightTrim::UNITY, JocObjectCount::Fifteen, false).unwrap();
+            let mut pcm = vec![vec![0; FRAME_SAMPLES]; layout.speakers().len()];
+            pcm[2][0] = 0.25f32.to_bits();
+            for g in 0..=2 {
+                let identity = CallbackLineageIdentity::new(lineage().programme_id().clone(), lineage().attempt_id(), FrontendCallbackIndex::new(g));
+                let frame = renderer.stage(identity, CallbackPhase::Normal, &pcm, &providers).unwrap();
+                if g == 2 {
+                    let frame = frame.unwrap();
+                    let gains = frame.reader_receipt().target_words();
+                    assert!(gains.iter().any(|&bits| f32::from_bits(bits) > 0.0));
+                    for (row, target) in frame.projection().geometry_rows_before().iter().zip(gains.chunks_exact(6)) {
+                        assert_eq!(row.current_words(), target);
+                    }
+                } else {
+                    assert!(frame.is_none());
+                }
+            }
+        }).unwrap().join().unwrap();
     }
 
     #[test]

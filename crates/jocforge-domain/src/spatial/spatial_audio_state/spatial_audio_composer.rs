@@ -197,6 +197,7 @@ pub(in crate::spatial) fn stage_spatial_audio_callback(
                     .lfe_origin_generation()
                     .ok_or(SpatialAudioCompositionError::Type10Lineage)?,
                 &type10_values,
+                InitialTargetGains::ReceiverHistory,
                 target_receipt,
                 attempt_binding,
                 providers,
@@ -221,6 +222,13 @@ pub(in crate::spatial) fn stage_spatial_audio_callback(
     }
 }
 
+/// Fixed speakers occupy their declared positions before the first programme sample.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum InitialTargetGains {
+    ReceiverHistory,
+    FixedSpeakerPositions,
+}
+
 /// Feeds one physical LFE row and fifteen target components through the shared receiver and fitter.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn project_receiver_rows(
@@ -230,6 +238,7 @@ pub(super) fn project_receiver_rows(
     component_generation: FrontendCallbackIndex,
     lfe_generation: FrontendCallbackIndex,
     type10_values: &[f32],
+    initial_target_gains: InitialTargetGains,
     target_receipt: &ReaderTargetUpdateReceipt,
     attempt_binding: ReaderAttemptBinding,
     providers: SpatialAudioJocProviders<'_>,
@@ -260,11 +269,27 @@ pub(super) fn project_receiver_rows(
             .ok_or(SpatialAudioCompositionError::State)?,
     );
     let receiver_before = machine.committed.root.receiver_state.as_ref();
+    let mut receiver_input = receiver_before.clone();
+    if receiver_before_generation == 0
+        && initial_target_gains == InitialTargetGains::FixedSpeakerPositions
+    {
+        // The first validated OAMD target defines the stationary speaker's initial gain.
+        // Starting at zero here would fade the first 1536 samples of a real programme.
+        for (row, targets) in receiver_input
+            .row_states
+            .iter_mut()
+            .zip(target_words.chunks_exact(6))
+        {
+            for (current, target) in row.current.iter_mut().zip(targets) {
+                *current = super::RawWord(target.to_le_bytes());
+            }
+        }
+    }
     let receiver = stage_spatial_audio_receiver(SpatialAudioReceiverStageInput {
         parent,
         phase,
         receiver_callback_count_before: machine.committed.root.receiver_callback_count,
-        before: receiver_before.clone(),
+        before: receiver_input,
         type10: Type10ReceiverInput::from_assembly(
             parent,
             phase,

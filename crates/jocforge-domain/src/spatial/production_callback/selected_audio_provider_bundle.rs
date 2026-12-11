@@ -135,7 +135,7 @@ impl SelectedSpatialAudioProviderBundle {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::spatial) mod tests {
     use super::{SelectedSpatialAudioProviderBundle, SelectedSpatialAudioProviderEvidence};
     use crate::{
         frontend::{PackageManifestEvidence, ProviderFileEvidence, ProviderSha256},
@@ -177,6 +177,21 @@ mod tests {
             ProviderFileEvidence::new(Arc::from(QMF_MATHEMATICAL_FFT), None),
             ProviderFileEvidence::new(Arc::from(DESCRIPTOR_MATHEMATICAL), None),
         )
+    }
+
+    pub(in crate::spatial) fn selected_bundle() -> SelectedSpatialAudioProviderBundle {
+        let (manifest, component, window, qmf, fft, descriptor) = fixture_evidence();
+        SelectedSpatialAudioProviderBundle::validate_selected(
+            &SelectedSpatialAudioProviderEvidence::new(
+                &manifest,
+                &component,
+                &window,
+                &qmf,
+                &fft,
+                &descriptor,
+            ),
+        )
+        .expect("selected spatial providers")
     }
 
     #[test]
