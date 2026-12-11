@@ -89,6 +89,7 @@ docs/implementation/SPATIAL-CONTROL-STATE-V5-AMENDMENT.md text eol=lf
 docs/implementation/SPATIAL-CONTROL-STAGING-SPEC-GAP.md text eol=lf
 docs/implementation/PARENT-COLD-DESIGN-GAP-MATRIX.md text eol=lf
 docs/implementation/PARENT-COLD-FIELD-INVENTORY.json text eol=lf
+docs/implementation/PARENT-COLD-FIELD-INVENTORY-MANIFEST.json text eol=crlf
 docs/implementation/PARENT-COLD-CANONICAL-ENCODING-CANDIDATE-GAP.json text eol=lf
 docs/implementation/PARENT-COLD-CANONICAL-ENCODING-CANDIDATE-GAP-MANIFEST.json text eol=lf
 docs/implementation/PARENT-COLD-CANONICAL-ENCODING-PROPOSAL.json text eol=lf
