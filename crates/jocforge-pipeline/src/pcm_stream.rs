@@ -298,9 +298,10 @@ impl PcmEncoderSession {
                             self.produced
                         )));
                     }
-                    self.worker
-                        .as_ref()
-                        .expect("finishing session has a worker")
+                    let Some(worker) = &self.worker else {
+                        return Err(self.retire("finishing session has no worker".into()));
+                    };
+                    worker
                         .exchange(Command::Finish(expected_aus + 2, expected_aus))
                         .map_err(|error| self.retire(error))?;
                     self.worker.take();
@@ -402,6 +403,7 @@ impl PcmEncoderSession {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Input<'a> {
     Interleaved(&'a [f32]),
     Planar(&'a [&'a [f32]]),

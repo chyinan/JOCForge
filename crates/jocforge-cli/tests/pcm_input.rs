@@ -26,7 +26,7 @@ fn cue_in_order(order: [usize; 12]) -> Vec<u8> {
     for frame in 0..8193 {
         let samples: [i16; 12] = std::array::from_fn(|slot| {
             let period = (slot + 3) * 9;
-            let value = (slot as i16 + 1) * 230;
+            let value = (i16::try_from(slot).unwrap() + 1) * 230;
             if frame % period < period / 2 {
                 value
             } else {
@@ -225,7 +225,7 @@ fn invalid_input_options_report_the_error_without_publishing() {
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains(diagnostic), "{stderr}");
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout.len(), 0);
         assert!(!directory.path().join("out.ec3").exists());
     }
 }
@@ -366,7 +366,7 @@ fn experimental_stream_requires_opt_in_and_a_candidate_filename() {
         String::from_utf8_lossy(&admitted.stderr)
     );
     let pair = fs::read(root.join("candidate/mix.candidate.ec3")).unwrap();
-    assert!(!pair.is_empty());
+    assert_ne!(pair.len(), 0);
     for au in pair.chunks_exact(6656) {
         assert_eq!(&au[..2], &[0x0b, 0x77]);
         assert_eq!(&au[2560..2562], &[0x0b, 0x77]);

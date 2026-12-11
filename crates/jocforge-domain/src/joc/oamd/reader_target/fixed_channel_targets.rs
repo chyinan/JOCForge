@@ -175,9 +175,13 @@ mod tests {
                             ChannelRoute::StaticObject { object_id, xyz } => (object_id, xyz),
                             ChannelRoute::DirectLfe => unreachable!(),
                         };
-                        assert_eq!(canonical_update.next_state().current_ids[target], u32::from(id));
                         assert_eq!(
-                            canonical_update.next_state().current_xyz_words[target * 3..target * 3 + 3],
+                            canonical_update.next_state().current_ids[target],
+                            u32::from(id)
+                        );
+                        assert_eq!(
+                            canonical_update.next_state().current_xyz_words
+                                [target * 3..target * 3 + 3],
                             xyz.map(f32::to_bits)
                         );
                     }

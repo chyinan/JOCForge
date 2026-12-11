@@ -26,12 +26,12 @@ fn cancellation_during_metering_or_after_last_callback_discards_the_output() {
         let cancelled = AtomicBool::new(false);
         let progress = |event| match (target, event) {
             (EncodePhase::Metering, EncodeEvent::Progress(EncodePhase::Metering, 1, _)) => {
-                cancelled.store(true, Ordering::Relaxed)
+                cancelled.store(true, Ordering::Relaxed);
             }
             (EncodePhase::Encoding, EncodeEvent::Progress(EncodePhase::Encoding, done, total))
                 if done == total =>
             {
-                cancelled.store(true, Ordering::Relaxed)
+                cancelled.store(true, Ordering::Relaxed);
             }
             _ => (),
         };

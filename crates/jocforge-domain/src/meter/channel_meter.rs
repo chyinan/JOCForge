@@ -201,9 +201,7 @@ impl FixedLayoutMeter {
                 "PCM meter attempt previously failed".into(),
             ));
         }
-        if samples.len() % self.channels != 0
-            || samples.iter().any(|x| !(-1.0..=1.0).contains(x))
-        {
+        if samples.len() % self.channels != 0 || samples.iter().any(|x| !(-1.0..=1.0).contains(x)) {
             return Err(ChannelMeterError(
                 "PCM meter needs channel-aligned samples in [-1, 1]".into(),
             ));

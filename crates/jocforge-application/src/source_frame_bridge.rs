@@ -487,12 +487,20 @@ pub fn bind_flat7x_source_role_map(
         .map_err(SourceFrameBridgeError::Flat7xSourceRoleMap)?;
     if callback_lineage.programme_id() != prepared.programme_id()
         || usize::from(role_map.physical_row_count())
-        != usize::from(prepared.configuration().wave().channels())
+            != usize::from(prepared.configuration().wave().channels())
     {
         return Err(SourceFrameBridgeError::Flat7xSourceRoleMapLineageMismatch);
     }
 
-    bind_rendered_source_role_map(prepared_identity, target, callback_lineage, source_index, source_transaction_id, shared_analysis_identity, role_map)
+    bind_rendered_source_role_map(
+        prepared_identity,
+        target,
+        callback_lineage,
+        source_index,
+        source_transaction_id,
+        shared_analysis_identity,
+        role_map,
+    )
 }
 
 /// Binds the seven rendered carrier lanes to the fixed scene and this source's analysis.
@@ -503,10 +511,20 @@ pub fn bind_pcm_source_role_map(
     transaction: &CallbackTransactionId,
     shared: &SharedAnalysisIdentity,
 ) -> Result<Flat7xSourceRoleMapReceipt, SourceFrameBridgeError> {
-    let scene = input.pcm_scene().ok_or(SourceFrameBridgeError::Flat7xSourceRoleMapLineageMismatch)?;
+    let scene = input
+        .pcm_scene()
+        .ok_or(SourceFrameBridgeError::Flat7xSourceRoleMapLineageMismatch)?;
     let map = jocforge_domain::profile::build_fixed_channel_source_role_map(scene, target)
         .map_err(SourceFrameBridgeError::Flat7xSourceRoleMap)?;
-    bind_rendered_source_role_map(Arc::clone(input), target, callback, shared.source_index(), transaction, shared, map)
+    bind_rendered_source_role_map(
+        Arc::clone(input),
+        target,
+        callback,
+        shared.source_index(),
+        transaction,
+        shared,
+        map,
+    )
 }
 
 fn bind_rendered_source_role_map(
@@ -524,7 +542,8 @@ fn bind_rendered_source_role_map(
         || source_index != shared_analysis_identity.source_index()
         || source_key.source_index() != source_index
         || source_key.transaction_id() != source_transaction_id
-        || source_key.prepared_job_input_identity()
+        || source_key
+            .prepared_job_input_identity()
             .is_none_or(|identity| !Arc::ptr_eq(identity, &prepared_identity))
     {
         return Err(SourceFrameBridgeError::Flat7xSourceRoleMapLineageMismatch);

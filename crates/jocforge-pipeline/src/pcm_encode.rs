@@ -545,7 +545,7 @@ fn encode_file(
                                             integrity_before: pair.integrity,
                                             analysis_providers: pair.analysis,
                                             object_count: pair.object_count,
-                                            surround_ex: Default::default(),
+                                            surround_ex: jocforge_application::flat7x_pair_source::SurroundExMode::default(),
                                         },
                                         &mut staging,
                                         &binding,

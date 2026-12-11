@@ -1227,7 +1227,8 @@ pub(crate) fn stage_live_pair(
                     integrity_before: pair.integrity,
                     analysis_providers: pair.analysis,
                     object_count: pair.object_count,
-                    surround_ex: Default::default(),
+                    surround_ex: jocforge_application::flat7x_pair_source::SurroundExMode::default(
+                    ),
                 },
                 providers,
             )
