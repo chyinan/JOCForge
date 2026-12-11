@@ -5,8 +5,8 @@ use jocforge_domain::{
     integrity::{
         keyless_checksum::KeylessIntegrityProvider,
         programme_owner::{
-            Flat7xI0D0F12PairInput, Flat7xIntegrityPairRatePlan, IntegrityError,
-            IntegrityGtcFlat7xF12PairProposal, IntegrityIdentity, IntegrityProgrammeOwner,
+            Flat7xI0D0F12PairInput, Flat7xIntegrityPairRatePlan, IntegrityError, IntegrityIdentity,
+            IntegrityProgrammeOwner,
         },
     },
     joc::emdf::metadata_owner::MetadataSourceProposal,
@@ -14,7 +14,9 @@ use jocforge_domain::{
     transaction::CallbackLineageIdentity,
 };
 
-pub use jocforge_domain::integrity::programme_owner::Flat7xI0D0F12PairReceipts;
+pub use jocforge_domain::integrity::programme_owner::{
+    Flat7xI0D0F12PairReceipts, IntegrityGtcFlat7xF12PairProposal,
+};
 
 use crate::{
     flat7x_pair_source::{

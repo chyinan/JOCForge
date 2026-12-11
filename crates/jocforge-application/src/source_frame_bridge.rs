@@ -503,7 +503,7 @@ pub fn bind_pcm_source_role_map(
     transaction: &CallbackTransactionId,
     shared: &SharedAnalysisIdentity,
 ) -> Result<Flat7xSourceRoleMapReceipt, SourceFrameBridgeError> {
-    let scene = input.pcm_provenance().ok_or(SourceFrameBridgeError::Flat7xSourceRoleMapLineageMismatch)?.scene();
+    let scene = input.pcm_scene().ok_or(SourceFrameBridgeError::Flat7xSourceRoleMapLineageMismatch)?;
     let map = jocforge_domain::profile::build_fixed_channel_source_role_map(scene, target)
         .map_err(SourceFrameBridgeError::Flat7xSourceRoleMap)?;
     bind_rendered_source_role_map(Arc::clone(input), target, callback, shared.source_index(), transaction, shared, map)

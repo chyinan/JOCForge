@@ -526,28 +526,11 @@ pub(crate) fn stage_source_frame<'pcm>(
             })?;
             flat7x_d0_history_after = Some(*block_series.after_history());
         } else {
-            let protected_container = f14k_source.protected_container().ok_or_else(|| {
-                SourceFrameStageError::Pipeline(
-                    "Flat7x published D0 source requires the F14K protected container".to_owned(),
-                )
-            })?;
-            let d0_bap_parameters = Flat7xD0BapParameters::etsi_ts_102_366_v1_4_1();
             let d0_bsi_inputs = flat7x_d0_bsi_inputs.as_ref().ok_or_else(|| {
                 SourceFrameStageError::Pipeline(
                     "Flat7x D0 BSI source inputs are missing".to_owned(),
                 )
             })?;
-            if d0_bsi_inputs.source_identity()
-                != binding.role_map_receipt().shared_analysis_identity()
-            {
-                return Err(SourceFrameStageError::Pipeline(
-                    "Flat7x D0 BSI controls do not match the pair source role receipt".to_owned(),
-                ));
-            }
-            let binding = binding
-                .with_programme_levels(d0_bsi_inputs.dialnorm(), d0_bsi_inputs.compr())
-                .with_downmix(d0_bsi_inputs.mixing())
-                .with_surround_ex(surround_ex);
             let expected_source_generation_receipt = flat7x_d0_source_generation_receipt
                 .as_ref()
                 .ok_or_else(|| {
@@ -555,304 +538,34 @@ pub(crate) fn stage_source_frame<'pcm>(
                     "Flat7x D0 source-generation receipt is missing".to_owned(),
                 )
             })?;
-            let d0_block2_source_receipt = bind_flat7x_d0_block2_source_receipt(
-                &metadata_source,
-                &f14k_source,
-                expected_source_generation_receipt,
-            )
-            .map_err(|error| {
-                SourceFrameStageError::Pipeline(format!(
-                    "Flat7x D0 block-two source receipt: {error:?}"
-                ))
-            })?;
-            let make_dependent = || {
-                produce_flat7x_pair_d0_pcm_frame_candidate(
-                &binding,
-                Flat7xD0PcmFrameSettings {
-                    source_extent: binding.source_extent(),
-                    before: history_before,
-                    transform_parameters: analysis_providers.providers().transform,
-                    target: binding.target(),
-                    bsi_structure: Flat7xD0BsiStructure {
-                        dialnorm: d0_bsi_inputs.dialnorm(),
-                        compr: d0_bsi_inputs.compr(),
-                        // The selected official-demo D0 profile observes mixmdate=0.
-                        mixing: None,
-                        block_mix: [None; 6],
-                        information: None,
-                        addbsi: jocforge_application::flat7x_pair_source::Flat7xD0Ci16Addbsi::new([d0_bsi_inputs.ci16_addbsi().bytes()[0], joc_before.fit().object_count() as u8 + 1]),
-                    },
-                    source_generation_receipt: expected_source_generation_receipt,
-                    block2_source_receipt: &d0_block2_source_receipt,
-                    bap_parameters: &d0_bap_parameters,
-                    dynamic_range_codes: d0_bsi_inputs.dynamic_range_codes(),
+            let pair = stage_published_pair(
+                PublishedPairInput {
+                    binding,
+                    frame_candidate: &frame_candidate,
+                    metadata_source: &metadata_source,
+                    f14k_source: &f14k_source,
+                    expected_source_generation_receipt,
+                    d0_bsi_inputs,
+                    codec_before,
+                    integrity_before,
+                    analysis_providers,
+                    object_count: joc_before.fit().object_count(),
+                    surround_ex,
                 },
-            )
-            .map_err(|error| {
-                SourceFrameStageError::Pipeline(format!(
-                    "Flat7x D0 PCM frame candidate ({}, {FLAT7X_D0_OPTIONAL_FRAME_FIELDS_POLICY_ID}): {error:?}",
-                    jocforge_application::codec_source_bridge::FLAT7X_D0_BSI_SOURCE_POLICY_ID,
-                ))
-            })
-            };
-            let make_core = || {
-                let i0_budget = I0AudioBlockSeriesBudget::new(20_480);
-                // I0 has a fixed 640 kbps budget, independent of the selected source rate.
-                // Keep the previous candidates as fallbacks but allow the full coarse range.
-                let selected_core_q = frame_candidate.frame().q();
-                let mut q_candidates = frame_candidate
-                    .attempted_qs()
-                    .iter()
-                    .copied()
-                    .filter(|q| *q <= selected_core_q)
-                    .collect::<Vec<_>>();
-                q_candidates.extend((0..=1008).step_by(16));
-                q_candidates.sort_unstable_by(|left, right| right.cmp(left));
-                q_candidates.dedup();
-                let all_q_candidates = q_candidates.clone();
-                let mut rejected_q = Vec::new();
-                let mut selected_i0_frame = None;
-                let mut template = flat7x_i0_audio_block_policy_v1(
-                    I0BapCandidateQ::new(0).expect("zero is an I0 SNR code"),
-                )
-                .ok_or_else(|| {
-                    SourceFrameStageError::Pipeline(
-                        "Flat7x I0 local block policy could not be constructed".to_owned(),
-                    )
-                })?;
-                for (block, code) in template
-                    .blocks
-                    .iter_mut()
-                    .zip(d0_bsi_inputs.dynamic_range_codes())
-                {
-                    block.dynamic_range_code = code;
-                }
-                let budget_probe = I0AudioBlockBudgetProbe::prepare(
-                    frame_candidate.numeric_plan_receipt(),
-                    template,
-                    i0_budget,
-                );
-                for q_value in q_candidates {
-                    let Some(candidate_q) = I0BapCandidateQ::new(q_value) else {
-                        continue;
-                    };
-                    if budget_probe
-                        .as_ref()
-                        .is_some_and(|probe| probe.exceeds_budget(candidate_q))
-                    {
-                        rejected_q.push(q_value);
-                        continue;
-                    }
-                    let mut i0_policy = template;
-                    for block in &mut i0_policy.blocks {
-                        block.candidate_q = candidate_q;
-                    }
-                    let candidate = match assemble_flat7x_i0_frame_candidate_from_binding(
-                        &binding,
-                        frame_candidate.numeric_plan_receipt(),
-                        expected_source_generation_receipt,
-                        i0_policy,
-                        i0_budget,
-                        I0AuxDataInput::PadToFrame,
-                        CallerOwnedI0CrcrsvSeed { value: false },
-                    ) {
-                        Ok(candidate) => candidate,
-                        Err(Flat7xPairSourceError::I0AudioBlockSeries(
-                            Flat7xI0AudioBlockSeriesError::AudioBlockBudgetExceeded { .. },
-                        )) => {
-                            rejected_q.push(q_value);
-                            continue;
-                        }
-                        Err(Flat7xPairSourceError::I0FrameAssembly(
-                            Flat7xI0FrameAssemblyError::FrameSpanMismatch {
-                                actual_bits,
-                                required_bits,
-                            },
-                        )) if actual_bits > required_bits => {
-                            rejected_q.push(q_value);
-                            continue;
-                        }
-                        Err(error) => {
-                            return Err(SourceFrameStageError::Pipeline(format!(
-                            "Flat7x I0 frame candidate q={q_value} ({}): {error:?}",
-                            jocforge_application::flat7x_pair_source::FLAT7X_I0_AUDIO_BLOCK_POLICY_ID,
-                        )));
-                        }
-                    };
-                    selected_i0_frame = Some((q_value, candidate));
-                    break;
-                }
-                let Some((_selected_i0_q, i0_frame)) = selected_i0_frame else {
-                    return Err(SourceFrameStageError::Pipeline(format!(
-                        "Flat7x I0 bitrate-fit search found no candidate; attempted_qs={all_q_candidates:?} rejected_qs={rejected_q:?}"
-                    )));
-                };
-                Ok::<_, SourceFrameStageError>(i0_frame)
-            };
-            // The AC-3 core and dependent frame read the same validated binding. Their bytes are still published I0 first.
-            let (dependent, core) = jocforge_application::join_dsp_tasks(make_dependent, make_core);
-            let d0_frame_candidate = dependent?;
-            let assembly = d0_frame_candidate
-                .frame_candidate()
-                .frame()
-                .receipt()
-                .frame_assembly();
-            let layout = assembly.layout();
-            let skip = layout.block_two_skip_field();
-            let skip_span = skip.bit_span();
-            let container_bytes = skip.payload_bytes();
-            let d0_frame = d0_frame_candidate.frame_candidate().frame();
-            let d0_audio_receipt = d0_frame.receipt();
-            let block_two_receipt = d0_audio_receipt.block_receipts()[2];
-            let block_two_layout = layout.audio_blocks()[2];
-            let block_two_prefix = block_two_layout.leading_audio_span();
-            let block_two_mantissas = block_two_layout.trailing_audio_span().ok_or_else(|| {
-                SourceFrameStageError::Pipeline(
-                    "Flat7x D0 block-2 has no post-skipfield mantissa span".to_owned(),
-                )
-            })?;
-            let d0_emdf_container_start =
-                d0_frame_candidate.emdf_container_start().ok_or_else(|| {
-                    SourceFrameStageError::Pipeline(
-                        "Flat7x D0 protected EMDF payload cursor is missing".to_owned(),
-                    )
-                })?;
-            let protected_container_length = u16::try_from(protected_container.bytes().len()).ok();
-            if block_two_receipt.block_index().value() != 2
-                || block_two_prefix.bit_length() != block_two_receipt.prefix_before_skipfield_bits()
-                || skip.insertion_point().offset_within_audio_span_bits()
-                    != block_two_prefix.bit_length()
-                || skip_span.start_bit() != block_two_prefix.end_bit()
-                || block_two_mantissas.start_bit() != skip_span.end_bit()
-                || block_two_mantissas.bit_length() != block_two_receipt.mantissa_bits()
-                || !(1..=511).contains(&container_bytes)
-                || protected_container_length != Some(container_bytes)
-                || d0_emdf_container_start.bit_offset() != skip_span.start_bit() + 10
-            {
-                return Err(SourceFrameStageError::Pipeline(
-                    "Flat7x D0 protected EMDF cursor must place the complete block-2 skipfield after the block prefix and before its mantissas".to_owned(),
-                ));
-            }
-            let container_start_bit = d0_emdf_container_start.bit_offset();
-            let nauxbits = assembly.frame_auxbits_span();
-            let crc2 = assembly.crc2_span();
-            flat7x_d0_frame_syntax = Some(Flat7xD0FrameSyntaxSummary {
-                audfrm_start_bit: layout.audio_frame_control_span().start_bit(),
-                audfrm_end_bit: layout.audio_frame_control_span().end_bit(),
-                skipflde_bit_offset: assembly.audio_frame_controls().skipflde_bit_offset(),
-                block_two_skiple_bit_offset: skip_span.start_bit(),
-                block_two_skipl_bit_offset: skip_span.start_bit() + 1,
-                block_two_container_bytes: container_bytes,
-                block_two_container_start_bit: container_start_bit,
-                block_two_container_end_bit: skip_span.end_bit(),
-                nauxbits_start_bit: nauxbits.start_bit(),
-                nauxbits_end_bit: nauxbits.end_bit(),
-                auxdatae_bit_offset: nauxbits.end_bit(),
-                crcrsv_bit_offset: nauxbits.end_bit() + 1,
-                crc2_start_bit: crc2.start_bit(),
-                crc2_end_bit: crc2.end_bit(),
-            });
-            let i0_frame = core?;
-            let f12_pair = stage_flat7x_pair_f12_integrity(Flat7xPairF12StageInput {
-                integrity_before,
-                i0_frame: &i0_frame,
-                d0_frame: &d0_frame_candidate,
-                f13_metadata: &metadata_source,
-                f14k_source: &f14k_source,
-                keyless_integrity: admitted_plan.source_providers().keyless_integrity(),
-            })
-            .map_err(|error| {
-                SourceFrameStageError::Pipeline(format!(
-                    "Flat7x paired F12 candidate failed: {error:?}"
-                ))
-            })?;
-            let flat7x_output_owner = staging
-                .take_flat7x_pair_output_owner(output_binding_before)
-                .map_err(|error| {
-                    SourceFrameStageError::Pipeline(format!("Flat7x pair output owner: {error}"))
-                })?;
-            let source_generation = Flat7xSourceGeneration::new(source_index.value());
-            let f15_pair = stage_flat7x_pcm_pair_for_f15(
-                &i0_frame,
-                &d0_frame_candidate,
-                source_generation,
-                &metadata_source,
-                &f12_pair,
-                flat7x_output_owner,
-            )
-            .map_err(|error| {
-                SourceFrameStageError::Pipeline(format!(
-                    "Flat7x paired F15 candidate ({FLAT7X_SOURCE_GENERATION_MODEL_ID}): {error:?}"
-                ))
-            })?;
-            let block2_placement = f15_pair.d0_block2_placement_receipt();
-            flat7x_d0_block2_placement_receipt = Some(block2_placement.clone());
-            if block2_placement.au_index().value() == 0 {
-                let bit_span = block2_placement.bit_span();
-                eprintln!(
-                    "Flat7x D0 block-two placement: au={} payload_sequence={} block={} bits={}..{} C={} codec_source_generation={} f15_source_generation={}",
-                    block2_placement.au_index().value(),
-                    block2_placement.payload_sequence().label(),
-                    block2_placement.block_index().zero_based_value(),
-                    bit_span.start_bit(),
-                    bit_span.end_bit(),
-                    block2_placement.container_bytes(),
-                    block2_placement.codec_source_generation().value(),
-                    f15_pair.source_generation().value(),
-                );
-            }
-            let output_owner_proposal =
-                prepare_output_source_from_flat7x_pair(output_binding_before, &f15_pair).map_err(
-                    |error| {
-                        SourceFrameStageError::Pipeline(format!(
-                            "Flat7x aggregate OutputOwner proposal failed: {error}"
-                        ))
-                    },
-                )?;
-            let (pair_proposal, after_history) = {
-                let (pair_proposal, after_history, _) = f15_pair.into_parts();
-                (pair_proposal, after_history)
-            };
-            let (_, output_after) = staging
-                .append_flat7x_pair_with_output_proposal(
-                    output_binding_before,
-                    pair_proposal,
-                    output_owner_proposal,
-                )
-                .map_err(|error| {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        let first = staging.first_failure().unwrap_or("none");
-                        return SourceFrameStageError::Pipeline(format!(
-                            "first={first} | Flat7x I0+D0 durable append: {error:?}"
-                        ));
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    SourceFrameStageError::Pipeline(format!(
-                        "Flat7x I0+D0 durable append: {error:?}"
-                    ))
-                })?;
-            let codec_proposal = stage_codec_owner_after_flat7x_pair(
-                codec_before,
-                &frame_candidate,
-                &i0_frame,
-                &d0_frame_candidate,
-                &output_after,
-                &after_history,
-            )
-            .map_err(|error| {
-                SourceFrameStageError::Pipeline(format!("Flat7x pair Codec after-root: {error:?}"))
-            })?;
-            let (integrity_root, pair_receipts, integrity_owner_receipt) = f12_pair.into_parts();
-            let integrity_receipts = pair_receipts.d0().clone();
-            flat7x_d0_history_after = Some(after_history);
+                staging,
+                output_binding_before,
+                admitted_plan.source_providers(),
+            )?;
+            flat7x_d0_history_after = Some(pair.after_history);
+            flat7x_d0_frame_syntax = Some(pair.syntax);
+            flat7x_d0_block2_placement_receipt = Some(pair.placement);
             flat7x_pair_after = Some((
-                output_after,
-                codec_proposal,
-                integrity_root,
-                integrity_receipts,
-                pair_receipts,
-                integrity_owner_receipt,
+                pair.output_after,
+                pair.codec_proposal,
+                pair.integrity_root,
+                pair.pair_receipts.d0().clone(),
+                pair.pair_receipts,
+                pair.integrity_owner_receipt,
             ));
         }
     }
@@ -1087,6 +800,453 @@ pub(crate) fn stage_source_frame<'pcm>(
         append,
         owner_receipts,
     })
+}
+
+pub(crate) struct PublishedPairInput<'frame, 'pcm> {
+    pub binding: jocforge_application::flat7x_pair_source::Flat7xPairSourceBinding<'pcm>,
+    pub frame_candidate:
+        &'frame jocforge_application::source_frame_bridge::SelectedSourceFrameCandidate<'frame>,
+    pub metadata_source: &'frame jocforge_application::source_frame_bridge::MetadataSourceProposal,
+    pub f14k_source: &'frame F14kSourceCandidate,
+    pub expected_source_generation_receipt:
+        &'frame jocforge_application::flat7x_pair_source::Flat7xD0SourceGenerationReceipt,
+    pub d0_bsi_inputs: &'frame jocforge_application::codec_source_bridge::Flat7xD0BsiSourceInputs,
+    pub codec_before: &'frame CodecOwnerRoot,
+    pub integrity_before: &'frame IntegrityProgrammeOwner,
+    pub analysis_providers: &'frame SelectedSourceAnalysisProviders,
+    pub object_count: jocforge_application::spatial_callback::JocObjectCount,
+    pub surround_ex: jocforge_application::flat7x_pair_source::SurroundExMode,
+}
+
+pub(crate) struct PublishedPairCommit {
+    pub output_after: OutputSourceAfterProposal,
+    pub codec_proposal: jocforge_application::source_frame_bridge::CodecOwnerProposal,
+    pub integrity_root: IntegrityProgrammeOwner,
+    pub pair_receipts: jocforge_application::flat7x_pair_integrity::Flat7xI0D0F12PairReceipts,
+    pub integrity_owner_receipt: IntegrityOwnerReceiptProposal,
+    pub after_history: jocforge_application::source_frame_bridge::Flat7xD0OverlapHistory,
+    pub syntax: Flat7xD0FrameSyntaxSummary,
+    pub placement: D0Block2PlacementReceipt,
+}
+
+struct EncodedCarrierPair {
+    core: jocforge_application::flat7x_pair_source::Flat7xPairI0FrameCandidate,
+    dependent: jocforge_application::flat7x_pair_source::Flat7xPairD0PcmFrameCandidate,
+    integrity: jocforge_application::flat7x_pair_integrity::IntegrityGtcFlat7xF12PairProposal,
+    syntax: Flat7xD0FrameSyntaxSummary,
+}
+
+/// Builds both frames and their shared integrity proposal before either output sink sees them.
+fn encode_pair(
+    input: PublishedPairInput<'_, '_>,
+    providers: jocforge_application::output_publication::AdmittedSourceProviders<'_>,
+) -> Result<EncodedCarrierPair, SourceFrameStageError> {
+    let PublishedPairInput {
+        binding,
+        frame_candidate,
+        metadata_source,
+        f14k_source,
+        expected_source_generation_receipt,
+        d0_bsi_inputs,
+        codec_before,
+        integrity_before,
+        analysis_providers,
+        object_count,
+        surround_ex,
+    } = input;
+    let history_before = codec_before.d0_overlap_history().ok_or_else(|| {
+        SourceFrameStageError::Pipeline("missing dependent overlap history".into())
+    })?;
+    let protected_container = f14k_source.protected_container().ok_or_else(|| {
+        SourceFrameStageError::Pipeline(
+            "Flat7x published D0 source requires the F14K protected container".to_owned(),
+        )
+    })?;
+    let d0_bap_parameters = Flat7xD0BapParameters::etsi_ts_102_366_v1_4_1();
+    if d0_bsi_inputs.source_identity() != binding.role_map_receipt().shared_analysis_identity() {
+        return Err(SourceFrameStageError::Pipeline(
+            "Flat7x D0 BSI controls do not match the pair source role receipt".to_owned(),
+        ));
+    }
+    let binding = binding
+        .with_programme_levels(d0_bsi_inputs.dialnorm(), d0_bsi_inputs.compr())
+        .with_downmix(d0_bsi_inputs.mixing())
+        .with_surround_ex(surround_ex);
+    let d0_block2_source_receipt = bind_flat7x_d0_block2_source_receipt(
+        metadata_source,
+        f14k_source,
+        expected_source_generation_receipt,
+    )
+    .map_err(|error| {
+        SourceFrameStageError::Pipeline(format!("Flat7x D0 block-two source receipt: {error:?}"))
+    })?;
+    let make_dependent = || {
+        produce_flat7x_pair_d0_pcm_frame_candidate(
+        &binding,
+        Flat7xD0PcmFrameSettings {
+            source_extent: binding.source_extent(),
+            before: history_before,
+            transform_parameters: analysis_providers.providers().transform,
+            target: binding.target(),
+            bsi_structure: Flat7xD0BsiStructure {
+                dialnorm: d0_bsi_inputs.dialnorm(),
+                compr: d0_bsi_inputs.compr(),
+                // The selected official-demo D0 profile observes mixmdate=0.
+                mixing: None,
+                block_mix: [None; 6],
+                information: None,
+                addbsi: jocforge_application::flat7x_pair_source::Flat7xD0Ci16Addbsi::new([d0_bsi_inputs.ci16_addbsi().bytes()[0], object_count as u8 + 1]),
+            },
+            source_generation_receipt: expected_source_generation_receipt,
+            block2_source_receipt: &d0_block2_source_receipt,
+            bap_parameters: &d0_bap_parameters,
+            dynamic_range_codes: d0_bsi_inputs.dynamic_range_codes(),
+        },
+    )
+    .map_err(|error| {
+        SourceFrameStageError::Pipeline(format!(
+            "Flat7x D0 PCM frame candidate ({}, {FLAT7X_D0_OPTIONAL_FRAME_FIELDS_POLICY_ID}): {error:?}",
+            jocforge_application::codec_source_bridge::FLAT7X_D0_BSI_SOURCE_POLICY_ID,
+        ))
+    })
+    };
+    let make_core = || {
+        let i0_budget = I0AudioBlockSeriesBudget::new(20_480);
+        // I0 has a fixed 640 kbps budget, independent of the selected source rate.
+        // Keep the previous candidates as fallbacks but allow the full coarse range.
+        let selected_core_q = frame_candidate.frame().q();
+        let mut q_candidates = frame_candidate
+            .attempted_qs()
+            .iter()
+            .copied()
+            .filter(|q| *q <= selected_core_q)
+            .collect::<Vec<_>>();
+        q_candidates.extend((0..=1008).step_by(16));
+        q_candidates.sort_unstable_by(|left, right| right.cmp(left));
+        q_candidates.dedup();
+        let all_q_candidates = q_candidates.clone();
+        let mut rejected_q = Vec::new();
+        let mut selected_i0_frame = None;
+        let mut template = flat7x_i0_audio_block_policy_v1(
+            I0BapCandidateQ::new(0).expect("zero is an I0 SNR code"),
+        )
+        .ok_or_else(|| {
+            SourceFrameStageError::Pipeline(
+                "Flat7x I0 local block policy could not be constructed".to_owned(),
+            )
+        })?;
+        for (block, code) in template
+            .blocks
+            .iter_mut()
+            .zip(d0_bsi_inputs.dynamic_range_codes())
+        {
+            block.dynamic_range_code = code;
+        }
+        let budget_probe = I0AudioBlockBudgetProbe::prepare(
+            frame_candidate.numeric_plan_receipt(),
+            template,
+            i0_budget,
+        );
+        for q_value in q_candidates {
+            let Some(candidate_q) = I0BapCandidateQ::new(q_value) else {
+                continue;
+            };
+            if budget_probe
+                .as_ref()
+                .is_some_and(|probe| probe.exceeds_budget(candidate_q))
+            {
+                rejected_q.push(q_value);
+                continue;
+            }
+            let mut i0_policy = template;
+            for block in &mut i0_policy.blocks {
+                block.candidate_q = candidate_q;
+            }
+            let candidate = match assemble_flat7x_i0_frame_candidate_from_binding(
+                &binding,
+                frame_candidate.numeric_plan_receipt(),
+                expected_source_generation_receipt,
+                i0_policy,
+                i0_budget,
+                I0AuxDataInput::PadToFrame,
+                CallerOwnedI0CrcrsvSeed { value: false },
+            ) {
+                Ok(candidate) => candidate,
+                Err(Flat7xPairSourceError::I0AudioBlockSeries(
+                    Flat7xI0AudioBlockSeriesError::AudioBlockBudgetExceeded { .. },
+                )) => {
+                    rejected_q.push(q_value);
+                    continue;
+                }
+                Err(Flat7xPairSourceError::I0FrameAssembly(
+                    Flat7xI0FrameAssemblyError::FrameSpanMismatch {
+                        actual_bits,
+                        required_bits,
+                    },
+                )) if actual_bits > required_bits => {
+                    rejected_q.push(q_value);
+                    continue;
+                }
+                Err(error) => {
+                    return Err(SourceFrameStageError::Pipeline(format!(
+                        "Flat7x I0 frame candidate q={q_value} ({}): {error:?}",
+                        jocforge_application::flat7x_pair_source::FLAT7X_I0_AUDIO_BLOCK_POLICY_ID,
+                    )));
+                }
+            };
+            selected_i0_frame = Some((q_value, candidate));
+            break;
+        }
+        let Some((_selected_i0_q, i0_frame)) = selected_i0_frame else {
+            return Err(SourceFrameStageError::Pipeline(format!(
+                "Flat7x I0 bitrate-fit search found no candidate; attempted_qs={all_q_candidates:?} rejected_qs={rejected_q:?}"
+            )));
+        };
+        Ok::<_, SourceFrameStageError>(i0_frame)
+    };
+    // The AC-3 core and dependent frame read the same validated binding. Their bytes are still published I0 first.
+    let (dependent, core) = jocforge_application::join_dsp_tasks(make_dependent, make_core);
+    let d0_frame_candidate = dependent?;
+    let assembly = d0_frame_candidate
+        .frame_candidate()
+        .frame()
+        .receipt()
+        .frame_assembly();
+    let layout = assembly.layout();
+    let skip = layout.block_two_skip_field();
+    let skip_span = skip.bit_span();
+    let container_bytes = skip.payload_bytes();
+    let d0_frame = d0_frame_candidate.frame_candidate().frame();
+    let d0_audio_receipt = d0_frame.receipt();
+    let block_two_receipt = d0_audio_receipt.block_receipts()[2];
+    let block_two_layout = layout.audio_blocks()[2];
+    let block_two_prefix = block_two_layout.leading_audio_span();
+    let block_two_mantissas = block_two_layout.trailing_audio_span().ok_or_else(|| {
+        SourceFrameStageError::Pipeline(
+            "Flat7x D0 block-2 has no post-skipfield mantissa span".to_owned(),
+        )
+    })?;
+    let d0_emdf_container_start = d0_frame_candidate.emdf_container_start().ok_or_else(|| {
+        SourceFrameStageError::Pipeline(
+            "Flat7x D0 protected EMDF payload cursor is missing".to_owned(),
+        )
+    })?;
+    let protected_container_length = u16::try_from(protected_container.bytes().len()).ok();
+    if block_two_receipt.block_index().value() != 2
+        || block_two_prefix.bit_length() != block_two_receipt.prefix_before_skipfield_bits()
+        || skip.insertion_point().offset_within_audio_span_bits() != block_two_prefix.bit_length()
+        || skip_span.start_bit() != block_two_prefix.end_bit()
+        || block_two_mantissas.start_bit() != skip_span.end_bit()
+        || block_two_mantissas.bit_length() != block_two_receipt.mantissa_bits()
+        || !(1..=511).contains(&container_bytes)
+        || protected_container_length != Some(container_bytes)
+        || d0_emdf_container_start.bit_offset() != skip_span.start_bit() + 10
+    {
+        return Err(SourceFrameStageError::Pipeline(
+            "Flat7x D0 protected EMDF cursor must place the complete block-2 skipfield after the block prefix and before its mantissas".to_owned(),
+        ));
+    }
+    let container_start_bit = d0_emdf_container_start.bit_offset();
+    let nauxbits = assembly.frame_auxbits_span();
+    let crc2 = assembly.crc2_span();
+    let syntax = Flat7xD0FrameSyntaxSummary {
+        audfrm_start_bit: layout.audio_frame_control_span().start_bit(),
+        audfrm_end_bit: layout.audio_frame_control_span().end_bit(),
+        skipflde_bit_offset: assembly.audio_frame_controls().skipflde_bit_offset(),
+        block_two_skiple_bit_offset: skip_span.start_bit(),
+        block_two_skipl_bit_offset: skip_span.start_bit() + 1,
+        block_two_container_bytes: container_bytes,
+        block_two_container_start_bit: container_start_bit,
+        block_two_container_end_bit: skip_span.end_bit(),
+        nauxbits_start_bit: nauxbits.start_bit(),
+        nauxbits_end_bit: nauxbits.end_bit(),
+        auxdatae_bit_offset: nauxbits.end_bit(),
+        crcrsv_bit_offset: nauxbits.end_bit() + 1,
+        crc2_start_bit: crc2.start_bit(),
+        crc2_end_bit: crc2.end_bit(),
+    };
+    let i0_frame = core?;
+    let f12_pair = stage_flat7x_pair_f12_integrity(Flat7xPairF12StageInput {
+        integrity_before,
+        i0_frame: &i0_frame,
+        d0_frame: &d0_frame_candidate,
+        f13_metadata: metadata_source,
+        f14k_source: f14k_source,
+        keyless_integrity: providers.keyless_integrity(),
+    })
+    .map_err(|error| {
+        SourceFrameStageError::Pipeline(format!("Flat7x paired F12 candidate failed: {error:?}"))
+    })?;
+    Ok(EncodedCarrierPair {
+        core: i0_frame,
+        dependent: d0_frame_candidate,
+        integrity: f12_pair,
+        syntax,
+    })
+}
+
+pub(crate) fn stage_published_pair(
+    input: PublishedPairInput<'_, '_>,
+    staging: &mut ProgrammeOutputStaging,
+    output_binding_before: &ProgrammeOutputBinding,
+    providers: jocforge_application::output_publication::AdmittedSourceProviders<'_>,
+) -> Result<PublishedPairCommit, SourceFrameStageError> {
+    let source_index = input.binding.source_index();
+    let metadata_source = input.metadata_source;
+    let codec_before = input.codec_before;
+    let frame_candidate = input.frame_candidate;
+    let EncodedCarrierPair {
+        core: i0_frame,
+        dependent: d0_frame_candidate,
+        integrity: f12_pair,
+        syntax,
+    } = encode_pair(input, providers)?;
+    let flat7x_output_owner = staging
+        .take_flat7x_pair_output_owner(output_binding_before)
+        .map_err(|error| {
+            SourceFrameStageError::Pipeline(format!("Flat7x pair output owner: {error}"))
+        })?;
+    let source_generation = Flat7xSourceGeneration::new(source_index.value());
+    let f15_pair = stage_flat7x_pcm_pair_for_f15(
+        &i0_frame,
+        &d0_frame_candidate,
+        source_generation,
+        metadata_source,
+        &f12_pair,
+        flat7x_output_owner,
+    )
+    .map_err(|error| {
+        SourceFrameStageError::Pipeline(format!(
+            "Flat7x paired F15 candidate ({FLAT7X_SOURCE_GENERATION_MODEL_ID}): {error:?}"
+        ))
+    })?;
+    let block2_placement = f15_pair.d0_block2_placement_receipt();
+    let placement = block2_placement.clone();
+    if block2_placement.au_index().value() == 0 {
+        let bit_span = block2_placement.bit_span();
+        eprintln!(
+            "Flat7x D0 block-two placement: au={} payload_sequence={} block={} bits={}..{} C={} codec_source_generation={} f15_source_generation={}",
+            block2_placement.au_index().value(),
+            block2_placement.payload_sequence().label(),
+            block2_placement.block_index().zero_based_value(),
+            bit_span.start_bit(),
+            bit_span.end_bit(),
+            block2_placement.container_bytes(),
+            block2_placement.codec_source_generation().value(),
+            f15_pair.source_generation().value(),
+        );
+    }
+    let output_owner_proposal =
+        prepare_output_source_from_flat7x_pair(output_binding_before, &f15_pair).map_err(
+            |error| {
+                SourceFrameStageError::Pipeline(format!(
+                    "Flat7x aggregate OutputOwner proposal failed: {error}"
+                ))
+            },
+        )?;
+    let (pair_proposal, after_history) = {
+        let (pair_proposal, after_history, _) = f15_pair.into_parts();
+        (pair_proposal, after_history)
+    };
+    let (_, output_after) = staging
+        .append_flat7x_pair_with_output_proposal(
+            output_binding_before,
+            pair_proposal,
+            output_owner_proposal,
+        )
+        .map_err(|error| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let first = staging.first_failure().unwrap_or("none");
+                return SourceFrameStageError::Pipeline(format!(
+                    "first={first} | Flat7x I0+D0 durable append: {error:?}"
+                ));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SourceFrameStageError::Pipeline(format!("Flat7x I0+D0 durable append: {error:?}"))
+        })?;
+    let codec_proposal = stage_codec_owner_after_flat7x_pair(
+        codec_before,
+        frame_candidate,
+        &i0_frame,
+        &d0_frame_candidate,
+        &output_after,
+        &after_history,
+    )
+    .map_err(|error| {
+        SourceFrameStageError::Pipeline(format!("Flat7x pair Codec after-root: {error:?}"))
+    })?;
+    let (integrity_root, pair_receipts, integrity_owner_receipt) = f12_pair.into_parts();
+    Ok(PublishedPairCommit {
+        output_after,
+        codec_proposal,
+        integrity_root,
+        pair_receipts,
+        integrity_owner_receipt,
+        after_history,
+        syntax,
+        placement,
+    })
+}
+
+/// Joins the live sink to the same I0/D0 generation and integrity checks as the file encoder.
+pub(crate) fn stage_live_pair(
+    publication: jocforge_application::channel_pcm_source::ChannelPcmPublication<'_>,
+    sink: &mut jocforge_application::channel_stream_output::StreamAuSink,
+    providers: jocforge_application::output_publication::AdmittedSourceProviders<'_>,
+) -> Result<
+    (
+        jocforge_application::source_frame_bridge::CodecOwnerProposal,
+        IntegrityProgrammeOwner,
+    ),
+    String,
+> {
+    use jocforge_application::channel_pcm_source::ChannelPcmOutputRoute;
+    let metadata = publication.metadata;
+    let frame = publication.frame;
+    let codec = publication.codec;
+    match publication.route {
+        ChannelPcmOutputRoute::Single {
+            integrity_after,
+            receipts,
+            pair_history: Some(history),
+        } => {
+            let next = sink.accept_suppressed_pair(metadata, frame, codec, &receipts, &history)?;
+            Ok((next, integrity_after))
+        }
+        ChannelPcmOutputRoute::Pair(pair) => {
+            let encoded = encode_pair(
+                PublishedPairInput {
+                    binding: pair.binding,
+                    frame_candidate: frame,
+                    metadata_source: metadata,
+                    f14k_source: pair.protected,
+                    expected_source_generation_receipt: &pair.generation,
+                    d0_bsi_inputs: &pair.bsi,
+                    codec_before: codec,
+                    integrity_before: pair.integrity,
+                    analysis_providers: pair.analysis,
+                    object_count: pair.object_count,
+                    surround_ex: Default::default(),
+                },
+                providers,
+            )
+            .map_err(|e| format!("live paired frame: {e:?}"))?;
+            let (integrity_after, receipts, _) = encoded.integrity.into_parts();
+            let next = sink.accept_pair(
+                metadata,
+                frame,
+                codec,
+                &encoded.core,
+                &encoded.dependent,
+                &receipts,
+            )?;
+            Ok((next, integrity_after))
+        }
+        ChannelPcmOutputRoute::Single { .. } => {
+            Err("missing live dependent overlap history".into())
+        }
+    }
 }
 
 fn to_append_summary(receipt: &OutputDurableAppendReceipt) -> DurableAppendSummary {

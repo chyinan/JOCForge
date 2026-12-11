@@ -6,22 +6,28 @@ use std::{
     fs::File,
     io::{self, Seek},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
 };
 
 use crate::{
+    encode_request::{EncodePhase, EncodeEvent, EventObserver},
     channel_meter::fixed_layout_meter,
     encode_request::{FileEncodeOptions, JocObjectCount, fresh_run_identity},
+    fixed_channel_carriers::FixedChannelCarrierDelay,
     meter_prepass::unpack_provider_supplements,
-    output_publication::{ProgrammeOutputStaging, finalize_output, stage_source_frame_output},
+    output_publication::{
+        ProgrammeOutputStaging, capture_flat7x_experimental_candidate, finalize_output,
+        stage_source_frame_output, stage_source_frame_output_with_d0_history,
+    },
     selected_spatial_callback_providers::load_selected_main_spatial_callback_providers_for_profile,
+    source_execution::{PublishedPairInput, stage_published_pair},
 };
 pub use jocforge_application::channel_pcm_source::{ChannelLayout, SpeakerRole};
 use jocforge_application::{
     channel_pcm_source::{
-        AdmSampleCount, CallbackPhase, ChannelPcmSources, FixedChannelRenderer,
-        PreparedInputResourceIdentity, PreparedPcmProvenance, SelectedDrcProfile,
-        SurroundHeightTrim, programme_counts,
+        AdmSampleCount, CallbackPhase, ChannelPairInput, ChannelPcmOutputRoute, ChannelPcmSources,
+        FixedChannelRenderer, PreparedInputResourceIdentity, PreparedPcmProvenance,
+        SelectedDrcProfile, SurroundHeightTrim, pcm_programme_counts,
     },
     drc_source_bridge::CallbackLineageIdentity,
     independent_meter_callback::{CallbackTransactionId, generate_selected_spatial_math_geometry},
@@ -30,14 +36,18 @@ use jocforge_application::{
         CodecRateProfile, EmdfCarriageProfile, EncodingProfile, JocReconstructionLayout,
         resolve_selected_profile,
     },
-    output_publication::{admit_pcm_f15_plan, prepare_pcm_output_source_from_candidate},
+    output_publication::{
+        admit_pcm_f15_plan, prepare_output_source_for_flat7x_suppressed,
+        prepare_pcm_output_source_from_candidate,
+    },
     reader_eof_callback::{
         ReaderEofMachine, stage_reader_eof_cached_drain, stage_reader_eof_fixed_pcm_callback,
     },
+    source_frame_bridge::Flat7xD0PcmSourceExtent,
 };
 pub use jocforge_io::pcm::fixed_layout::PcmSampleFormat;
 use jocforge_io::pcm::{
-    fixed_layout::{PcmReader, pcm_resource_sha256},
+    fixed_layout::{PcmReader, pcm_resource_sha256_with_check},
     frontend_pcm_source::{FrontendCallbackIndex, NormalCallbackCount},
 };
 use sha2::{Digest, Sha256};
@@ -57,17 +67,20 @@ pub struct PcmFileRequest {
 }
 
 #[derive(Debug)]
-pub struct PcmEncodeError(String);
+pub enum PcmEncodeError {
+    Cancelled,
+    Encoding(String),
+}
 
 impl fmt::Display for PcmEncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        match self { Self::Cancelled => f.write_str("PCM encode cancelled"), Self::Encoding(detail) => f.write_str(detail) }
     }
 }
 impl std::error::Error for PcmEncodeError {}
 
 fn stage<T: fmt::Debug>(name: &'static str) -> impl FnOnce(T) -> PcmEncodeError {
-    move |error| PcmEncodeError(format!("{name}: {error:?}"))
+    move |error| PcmEncodeError::Encoding(format!("{name}: {error:?}"))
 }
 
 impl PcmFileRequest {
@@ -156,14 +169,14 @@ impl PcmFileRequest {
             || options.ltrt_center_mix_level != defaults.ltrt_center_mix_level
             || options.ltrt_surround_mix_level != defaults.ltrt_surround_mix_level
         {
-            return Err(PcmEncodeError(
+            return Err(PcmEncodeError::Encoding(
                 "unsupported fixed PCM metadata or render options".into(),
             ));
         }
         let parse = |name: &str| {
             SelectedDrcProfile::from_xml_value(name)
                 .filter(|profile| *profile != SelectedDrcProfile::Speech)
-                .ok_or_else(|| PcmEncodeError(format!("unsupported fixed PCM DRC profile {name}")))
+                .ok_or_else(|| PcmEncodeError::Encoding(format!("unsupported fixed PCM DRC profile {name}")))
         };
         Ok([
             parse(&options.line_mode_drc_profile)?,
@@ -174,14 +187,22 @@ impl PcmFileRequest {
 
 /// Measures a seekable source, encodes it through the JOC owners and publishes at verified EOF.
 pub fn encode_pcm_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
+    encode_pcm_file_with_events(request, None, &AtomicBool::new(false))
+}
+
+/// Encodes a file and reports completed metering and encoding callbacks.
+/// A cancelled attempt discards its private output before publication.
+pub fn encode_pcm_file_with_events(
+    request: &PcmFileRequest, events: Option<EventObserver<'_>>, cancelled: &AtomicBool,
+) -> Result<(), PcmEncodeError> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("jocforge-fixed-pcm".into())
             .stack_size(32 * 1024 * 1024)
-            .spawn_scoped(scope, || encode_file(request))
+            .spawn_scoped(scope, || encode_file(request, events, cancelled))
             .map_err(stage("PCM worker"))?
             .join()
-            .map_err(|_| PcmEncodeError("PCM worker panicked".into()))?
+            .map_err(|_| PcmEncodeError::Encoding("PCM worker panicked".into()))?
     })
 }
 
@@ -191,19 +212,25 @@ fn digest_pcm(digest: &mut Sha256, samples: &[f32]) {
     }
 }
 
-fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
+fn encode_file(request: &PcmFileRequest, events: Option<EventObserver<'_>>, cancelled: &AtomicBool) -> Result<(), PcmEncodeError> {
+    let check_cancelled = || if cancelled.load(Ordering::Relaxed) { Err(PcmEncodeError::Cancelled) } else { Ok(()) };
+    let hash_file = |file: &mut File| {
+        pcm_resource_sha256_with_check(file, || check_cancelled().map_err(io::Error::other))
+            .map_err(|e| if cancelled.load(Ordering::Relaxed) { PcmEncodeError::Cancelled } else { stage("PCM source identity")(e) })
+    };
+    let report = |phase, done, total| {
+        if let Some(observer) = events { observer(EncodeEvent::Progress(phase, done, total)); }
+        check_cancelled()
+    };
+    check_cancelled()?;
     let profiles = request.drc_profiles()?;
-    if !request.joc_layout.uses_five_carriers() {
-        return Err(PcmEncodeError(
-            "paired fixed PCM output requires a seven-carrier source transaction".into(),
-        ));
-    }
+    let paired = request.joc_layout.uses_seven_carriers();
     if request
         .output
         .try_exists()
         .map_err(stage("output metadata"))?
     {
-        return Err(PcmEncodeError("output already exists".into()));
+        return Err(PcmEncodeError::Encoding("output already exists".into()));
     }
     let dimensions = EncodingProfile::selected_with_rate_and_carriage_and_joc_reconstruction_layout(
         request.codec_rate,
@@ -213,7 +240,7 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
     let resolved = resolve_selected_profile(&dimensions).map_err(stage("output profile"))?;
     let mut file = File::open(&request.input).map_err(stage("opening PCM input"))?;
     let resource_bytes = file.metadata().map_err(stage("PCM source length"))?.len();
-    let input_sha = pcm_resource_sha256(&mut file).map_err(stage("PCM source identity"))?;
+    let input_sha = hash_file(&mut file)?;
     let mut reader = request.reader(&mut file).map_err(stage("PCM format"))?;
     let scene = reader.scene().clone();
     let width = scene.order().len();
@@ -238,15 +265,32 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
         .map_err(stage("PCM input admission"))?,
     );
     let (normal, _, callbacks, _, _, last) =
-        programme_counts(AdmSampleCount::new(count).map_err(stage("source clock"))?)
+        pcm_programme_counts(AdmSampleCount::new(count).map_err(stage("source clock"))?)
             .map_err(stage("programme clock"))?
             .as_tuple();
     u32::try_from(callbacks).map_err(stage("callback clock extent"))?;
     let run = fresh_run_identity().map_err(stage("PCM attempt"))?;
     let absolute_output = std::path::absolute(&request.output).map_err(stage("PCM output path"))?;
-    let destination = absolute_output
+    let pair_stage = if paired {
+        Some(
+            tempfile::tempdir_in(
+                absolute_output
+                    .parent()
+                    .ok_or_else(|| PcmEncodeError::Encoding("PCM output directory required".into()))?,
+            )
+            .map_err(stage("pair staging directory"))?,
+        )
+    } else {
+        None
+    };
+    let candidate_path = pair_stage
+        .as_ref()
+        .map(|stage| stage.path().join("programme.candidate.ec3"));
+    let destination = candidate_path
+        .as_ref()
+        .unwrap_or(&absolute_output)
         .to_str()
-        .ok_or_else(|| PcmEncodeError("UTF-8 output path required".into()))?;
+        .ok_or_else(|| PcmEncodeError::Encoding("UTF-8 output path required".into()))?;
     let plan = admit_pcm_f15_plan(
         &run.programme,
         &identity,
@@ -257,9 +301,12 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
     )
     .map_err(stage("PCM F15 admission"))?;
     let mut meter = fixed_layout_meter(run.programme.clone(), run.attempt, Arc::clone(&identity))
-        .map_err(PcmEncodeError)?;
+        .map_err(PcmEncodeError::Encoding)?;
     let mut measured_pcm = Sha256::new();
+    let mut measured_callbacks = 0;
+    report(EncodePhase::Metering,0,normal)?;
     loop {
+        check_cancelled()?;
         let data = reader.read_frames(1536).map_err(stage("meter input"))?;
         if data.is_empty() {
             break;
@@ -268,12 +315,14 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
         meter
             .push_interleaved(&data)
             .map_err(stage("PCM measurement"))?;
+        measured_callbacks += 1;
+        report(EncodePhase::Metering,measured_callbacks,normal)?;
     }
     let (meter_reference, measurement) = meter.finish().map_err(stage("meter EOF"))?.into_parts();
     if meter_reference.generation().value() != normal + measurement.receipt().zero_drains()
         || meter_reference.state_sha256() != measurement.receipt().meter_terminal_sha256()
     {
-        return Err(PcmEncodeError("incomplete PCM measurement".into()));
+        return Err(PcmEncodeError::Encoding("incomplete PCM measurement".into()));
     }
     let mut owners = ChannelPcmSources::new(
         Arc::clone(&identity),
@@ -283,7 +332,7 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
         measurement,
         request.options.joc_objects,
     )
-    .map_err(PcmEncodeError)?;
+    .map_err(PcmEncodeError::Encoding)?;
     let assets = unpack_provider_supplements().map_err(stage("spatial parameters"))?;
     let tree = assets.tree();
     let spatial_profile = EncodingProfile::selected_with_rate_and_carriage(
@@ -305,7 +354,7 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
         input_sha,
         SurroundHeightTrim::UNITY,
         request.options.joc_objects,
-        false,
+        request.joc_layout.default_emdf_signalling() == EmdfCarriageProfile::EtsiEmdf,
     )
     .map_err(stage("fixed speaker renderer"))?;
     let mut binding = plan
@@ -319,7 +368,10 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
         let mut encoded_pcm = Sha256::new();
         let mut eof = ReaderEofMachine::cold();
         let mut rows = vec![vec![0u32; 1536]; width];
+        let mut carrier_delay = FixedChannelCarrierDelay::default();
+        report(EncodePhase::Encoding,0,callbacks)?;
         for index in 0..callbacks {
+            check_cancelled()?;
             let callback = FrontendCallbackIndex::new(index as u32);
             let lineage =
                 CallbackLineageIdentity::new(run.programme.clone(), run.attempt, callback);
@@ -333,7 +385,7 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
                     1536
                 };
                 if samples.len() != actual * width {
-                    return Err(PcmEncodeError(
+                    return Err(PcmEncodeError::Encoding(
                         "input extent changed during encoding".into(),
                     ));
                 }
@@ -346,14 +398,14 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
                 }
                 (
                     CallbackPhase::Normal,
-                    stage_reader_eof_fixed_pcm_callback(
+                    Some(stage_reader_eof_fixed_pcm_callback(
                         &eof,
                         &scene,
                         callback,
                         actual as u32,
                         &rows,
                         tx,
-                    ),
+                    )),
                 )
             } else {
                 if index == normal {
@@ -362,7 +414,7 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
                         .map_err(stage("input EOF"))?
                         .is_empty()
                     {
-                        return Err(PcmEncodeError("input exceeds admitted PCM extent".into()));
+                        return Err(PcmEncodeError::Encoding("input exceeds admitted PCM extent".into()));
                     }
                     for row in &mut rows {
                         row.fill(0);
@@ -370,65 +422,167 @@ fn encode_file(request: &PcmFileRequest) -> Result<(), PcmEncodeError> {
                 }
                 (
                     CallbackPhase::CachedDrain,
-                    stage_reader_eof_cached_drain(
-                        &eof,
-                        callback,
-                        NormalCallbackCount::new(normal),
-                        tx,
-                    ),
+                    // The codec can retain one AU of real samples after reader EOF.
+                    (eof.committed().remaining_cached_drains() != 0).then(|| {
+                        stage_reader_eof_cached_drain(
+                            &eof,
+                            callback,
+                            NormalCallbackCount::new(normal),
+                            tx,
+                        )
+                    }),
                 )
             };
-            let next_reader = next_reader.map_err(stage("reader EOF callback"))?;
+            let next_reader = next_reader
+                .transpose()
+                .map_err(stage("reader EOF callback"))?;
+            let mix = if paired {
+                Some(
+                    carrier_delay
+                        .render(request.joc_layout, &scene, &rows)
+                        .map_err(PcmEncodeError::Encoding)?,
+                )
+            } else {
+                None
+            };
             let frame = renderer
                 .stage(lineage, phase, &rows, providers.spatial_audio())
                 .map_err(stage("fixed spatial callback"))?;
             if frame.is_some() != (index >= 2) {
-                return Err(PcmEncodeError("spatial source clock mismatch".into()));
+                return Err(PcmEncodeError::Encoding("spatial source clock mismatch".into()));
             }
             if let Some(frame) = frame {
-                let after = owners
-                    .encode_source(
-                        &plan,
-                        frame.projection(),
-                        frame.reader_receipt(),
-                        providers.spatial_audio().qmf_receiver_functional(),
-                        |metadata, candidate, codec| {
-                            let proposal = prepare_pcm_output_source_from_candidate(
-                                &binding,
-                                &run.programme,
-                                &identity,
-                                metadata,
-                                candidate,
-                            )
-                            .map_err(|e| format!("PCM output proposal: {e:?}"))?;
-                            let staged = stage_source_frame_output(
-                                &mut staging,
-                                &binding,
-                                codec,
-                                candidate,
-                                proposal,
-                            )
-                            .map_err(|e| format!("PCM output append: {e:?}"))?;
-                            Ok(staged.into_parts())
-                        },
-                    )
-                    .map_err(PcmEncodeError)?;
+                let after = if let Some(mix) = &mix {
+                    let source = frame.projection().source_index();
+                    let extent =
+                        Flat7xD0PcmSourceExtent::for_programme_audio(source, callback, count)
+                            .map_err(stage("fixed carrier source extent"))?;
+                    owners
+                        .encode_paired_source(
+                            &plan,
+                            frame.projection(),
+                            frame.reader_receipt(),
+                            providers.spatial_audio().qmf_receiver_functional(),
+                            ChannelPairInput {
+                                mix,
+                                extent,
+                                fft: providers.spatial_audio().qmf_mathematical_fft(),
+                            },
+                            |publication| match publication.route {
+                                ChannelPcmOutputRoute::Single {
+                                    integrity_after,
+                                    pair_history: Some(history),
+                                    ..
+                                } => {
+                                    let proposal = prepare_output_source_for_flat7x_suppressed(
+                                        &binding, source,
+                                    )
+                                    .map_err(|e| format!("suppressed pair output: {e:?}"))?;
+                                    let (output, codec) =
+                                        stage_source_frame_output_with_d0_history(
+                                            &mut staging,
+                                            &binding,
+                                            publication.codec,
+                                            publication.frame,
+                                            proposal,
+                                            &history,
+                                        )
+                                        .map_err(|e| {
+                                            format!("suppressed dependent history: {e:?}")
+                                        })?
+                                        .into_parts();
+                                    Ok((output, codec, integrity_after))
+                                }
+                                ChannelPcmOutputRoute::Pair(pair) => {
+                                    let pair = stage_published_pair(
+                                        PublishedPairInput {
+                                            binding: pair.binding,
+                                            frame_candidate: publication.frame,
+                                            metadata_source: publication.metadata,
+                                            f14k_source: pair.protected,
+                                            expected_source_generation_receipt: &pair.generation,
+                                            d0_bsi_inputs: &pair.bsi,
+                                            codec_before: publication.codec,
+                                            integrity_before: pair.integrity,
+                                            analysis_providers: pair.analysis,
+                                            object_count: pair.object_count,
+                                            surround_ex: Default::default(),
+                                        },
+                                        &mut staging,
+                                        &binding,
+                                        plan.source_providers(),
+                                    )
+                                    .map_err(|e| format!("PCM pair: {e:?}"))?;
+                                    Ok((
+                                        pair.output_after,
+                                        pair.codec_proposal,
+                                        pair.integrity_root,
+                                    ))
+                                }
+                                ChannelPcmOutputRoute::Single { .. } => {
+                                    Err("missing suppressed dependent history".into())
+                                }
+                            },
+                        )
+                        .map_err(PcmEncodeError::Encoding)?
+                } else {
+                    owners
+                        .encode_source(
+                            &plan,
+                            frame.projection(),
+                            frame.reader_receipt(),
+                            providers.spatial_audio().qmf_receiver_functional(),
+                            |metadata, candidate, codec| {
+                                let proposal = prepare_pcm_output_source_from_candidate(
+                                    &binding,
+                                    &run.programme,
+                                    &identity,
+                                    metadata,
+                                    candidate,
+                                )
+                                .map_err(|e| format!("PCM output proposal: {e:?}"))?;
+                                let staged = stage_source_frame_output(
+                                    &mut staging,
+                                    &binding,
+                                    codec,
+                                    candidate,
+                                    proposal,
+                                )
+                                .map_err(|e| format!("PCM output append: {e:?}"))?;
+                                Ok(staged.into_parts())
+                            },
+                        )
+                        .map_err(PcmEncodeError::Encoding)?
+                };
                 binding = binding
                     .with_after_source(after)
                     .map_err(stage("output owner"))?;
             }
-            eof = next_reader.into_parts().0;
+            if let Some(reader_after) = next_reader {
+                eof = reader_after.into_parts().0;
+            }
+            report(EncodePhase::Encoding,index+1,callbacks)?;
         }
         if eof.committed().source_cursor_samples() != count
             || eof.committed().remaining_cached_drains() != 0
             || measured_pcm.finalize() != encoded_pcm.finalize()
-            || pcm_resource_sha256(&mut file).map_err(stage("final source identity"))? != input_sha
+            || hash_file(&mut file)? != input_sha
         {
-            return Err(PcmEncodeError(
+            return Err(PcmEncodeError::Encoding(
                 "PCM resource or sample clock changed between passes".into(),
             ));
         }
-        let proposal = owners.finish(&binding).map_err(PcmEncodeError)?;
+        let proposal = owners.finish(&binding).map_err(PcmEncodeError::Encoding)?;
+        check_cancelled()?;
+        if paired {
+            let captured = capture_flat7x_experimental_candidate(&mut staging, &binding, proposal)
+                .map_err(stage("paired PCM final publication"))?;
+            check_cancelled()?;
+            return tempfile::TempPath::try_from_path(captured.candidate_path())
+                .map_err(stage("paired result path"))?
+                .persist_noclobber(&absolute_output)
+                .map_err(stage("paired PCM delivery"));
+        }
         let finalized = finalize_output(&mut staging, &binding, proposal)
             .map_err(stage("PCM final publication"))?;
         binding

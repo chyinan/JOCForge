@@ -132,6 +132,7 @@ pub struct AdmittedProductionPlan {
 /// The view cannot create or commit owner state. It lets source callbacks reuse the validated
 /// BAP, JOC fit/retry, metadata, and keyless integrity values without loading a second provider
 /// set outside the admitted plan.
+#[derive(Clone, Copy)]
 pub struct AdmittedSourceProviders<'a> {
     bap: &'a jocforge_domain::codec::bap::BapParameters,
     fit_score: &'a jocforge_domain::joc::fit_score::FitScoreProvider,

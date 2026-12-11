@@ -72,6 +72,15 @@ pub enum JocReconstructionLayout {
 }
 
 impl JocReconstructionLayout {
+    /// Default EMDF wrapper signalling for the native reconstruction layout.
+    pub const fn default_emdf_signalling(self) -> EmdfCarriageProfile {
+        if self.uses_height_pair() || matches!(self, Self::FivePointOneWithoutPhase) {
+            EmdfCarriageProfile::EtsiEmdf
+        } else {
+            EmdfCarriageProfile::DeployedCompat
+        }
+    }
+
     pub const fn uses_height_pair(self) -> bool {
         matches!(
             self,
