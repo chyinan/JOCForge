@@ -90,8 +90,7 @@ impl Encoder {
             return self.fail(EncoderError {
                 category: FailureCategory::InvalidInput,
                 detail: format!(
-                    "ADM input exceeds the browser encode budget of {} bytes; encode it natively or trim it first",
-                    MAX_RESIDENT_INPUT_BYTES
+                    "ADM input exceeds the browser encode budget of {MAX_RESIDENT_INPUT_BYTES} bytes; encode it natively or trim it first"
                 ),
             });
         }
@@ -176,7 +175,7 @@ impl Encoder {
             self.dependent_count,
             self.surround_ex,
         )
-        .map_err(map_encode_request_error);
+        .map_err(|error| map_encode_request_error(&error));
         #[cfg(not(target_arch = "wasm32"))]
         let outcome = encode_adm(&self.input);
         match outcome {
@@ -211,7 +210,7 @@ impl Encoder {
             self.dependent_count,
             self.surround_ex,
         )
-        .map_err(map_encode_request_error);
+        .map_err(|error| map_encode_request_error(&error));
         #[cfg(not(target_arch = "wasm32"))]
         let outcome: Result<Vec<u8>, EncoderError> = Err(EncoderError {
             category: FailureCategory::InvalidInput,
@@ -278,15 +277,16 @@ impl Encoder {
 /// The bridge stays thin: input preparation, admission and the encode loop all live in
 /// `jocforge-pipeline`, so the browser and the CLI cannot drift into two different preparations.
 pub fn encode_adm(adm: &[u8]) -> Result<Vec<u8>, EncoderError> {
-    jocforge_pipeline::encode_request::encode_adm_bytes(adm).map_err(map_encode_request_error)
+    jocforge_pipeline::encode_request::encode_adm_bytes(adm)
+        .map_err(|error| map_encode_request_error(&error))
 }
 
 /// Classifies one pipeline failure for the browser boundary.
 ///
 /// Anything the caller can fix by changing the resource or its request is `InvalidInput`; the
 /// rest is a real encode failure.
-fn map_encode_request_error(error: EncodeRequestError) -> EncoderError {
-    let category = match &error {
+fn map_encode_request_error(error: &EncodeRequestError) -> EncoderError {
+    let category = match error {
         EncodeRequestError::Riff(_)
         | EncodeRequestError::InputFile(_)
         | EncodeRequestError::InvalidPath
@@ -376,7 +376,7 @@ mod tests {
         );
         let first = encode_adm(&excerpt).expect("excerpt encode");
         let second = encode_adm(&excerpt).expect("excerpt encode repeat");
-        assert!(!first.is_empty());
+        assert_ne!(first, [] as [u8; 0]);
         assert_eq!(first, second);
         let mut encoder = Encoder::new().expect("encoder");
         assert_eq!(encoder.push_bytes(&excerpt), EncoderStatus::NeedMoreInput);
