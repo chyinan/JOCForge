@@ -11937,7 +11937,7 @@ def check_f12_d0_bsi_structure_slice(root, d):
     )
 
     official_d0_package = root / "outputs/IMPLEMENTER_SUPPLEMENTS/OFFICIAL-DEMO-D0-BSI-THROUGH-CHANMAP-V1"
-    official_d0_manifest_bytes = (official_d0_package / "MANIFEST.json").read_bytes()
+    official_d0_manifest_bytes = (official_d0_package / "manifest.json").read_bytes()
     official_d0_seal_bytes = (official_d0_package / "package_seal.json").read_bytes()
     official_d0_values = json.loads((official_d0_package / "FIELD-VALUES.json").read_bytes())
     official_d0_sample = official_d0_values["d0_sample_frame"]
