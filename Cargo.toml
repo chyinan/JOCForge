@@ -6,6 +6,7 @@ members = [
     "crates/jocforge-application",
     "crates/jocforge-pipeline",
     "crates/jocforge-cli",
+    "crates/jocforge-capi",
     "crates/jocforge-validation",
     "crates/jocforge-wasm",
 ]
