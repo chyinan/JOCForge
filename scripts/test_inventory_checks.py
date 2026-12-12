@@ -25,7 +25,11 @@ class InventoryChecks(unittest.TestCase):
     def test_same_size_fixture_mutation_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for relative in ["vector.bin", "crates/audio/tests/fixtures/recipe.py"]:
+            for relative in [
+                "vector.bin",
+                "crates/audio/tests/fixtures/recipe.py",
+                "crates/audio/tests/fixtures/vector.bin",
+            ]:
                 fixture = root / relative
                 fixture.parent.mkdir(parents=True, exist_ok=True)
                 fixture.write_bytes(b"abc")

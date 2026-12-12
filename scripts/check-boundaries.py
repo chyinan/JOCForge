@@ -93,7 +93,10 @@ def check_inventory_file(root, record):
     relative = record.get('path') or record['file']
     path = root / relative
     ck(path.is_file(), 'inventory file exists: ' + relative)
-    if is_repo_source(relative) or (relative.startswith('crates/') and '/tests/fixtures/' in relative):
+    # Text fixtures have checkout-aware, format-specific checks. Replay scripts
+    # and binary vectors are assets, even when stored alongside those documents.
+    if is_repo_source(relative) or (relative.startswith('crates/') and '/tests/fixtures/' in relative
+                                    and path.suffix in ('.json', '.jsonl', '.md', '.xml', '.txt')):
         return
     data = path.read_bytes()
     ck(len(data) == record['bytes'] and hashlib.sha256(data).hexdigest() == record['sha256'],
