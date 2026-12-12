@@ -2,6 +2,7 @@
 crates/jocforge-domain/tests/fixtures/default_auto_position/*.json text eol=lf
 crates/jocforge-domain/tests/fixtures/metadata_owner/metadata-public-provider.json text eol=lf
 crates/jocforge-domain/tests/fixtures/metadata_owner/metadata-wrapper-config.json text eol=lf
+crates/jocforge-domain/tests/fixtures/metadata_owner/FLAT7X-F15-RECEIPT-PAIR-INPUT-ONLY-V1.json text eol=lf
 crates/jocforge-domain/tests/fixtures/joc_synthetic_seam/synthetic-seam-provider.json text eol=lf
 crates/jocforge-domain/tests/fixtures/primary_metadata_control/source_metadata.xml text eol=lf
 crates/jocforge-domain/tests/fixtures/reader_target/mode2_current_previous/*.json text eol=lf

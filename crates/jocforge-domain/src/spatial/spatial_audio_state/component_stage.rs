@@ -1381,5 +1381,5 @@ fn apply_source_ring(
     ))
 }
 
-#[cfg(all(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::spatial::spatial_audio_state) mod tests;

@@ -157,12 +157,10 @@ impl Encoder {
             });
         }
         if self.input.is_empty() {
-            let error = EncoderError {
+            return self.complete(Err(EncoderError {
                 category: FailureCategory::InvalidInput,
                 detail: "empty ADM BWF".to_owned(),
-            };
-            self.fail(error.clone());
-            return Err(error);
+            }));
         }
         // The browser hands the pushed buffer over; native test builds keep borrowing it.
         #[cfg(target_arch = "wasm32")]
@@ -178,17 +176,7 @@ impl Encoder {
         .map_err(|error| map_encode_request_error(&error));
         #[cfg(not(target_arch = "wasm32"))]
         let outcome = encode_adm(&self.input);
-        match outcome {
-            Ok(bytes) => {
-                self.output = Some(bytes);
-                self.finished = true;
-                Ok(EncoderStatus::BitstreamAvailable)
-            }
-            Err(error) => {
-                self.fail(error.clone());
-                Err(error)
-            }
-        }
+        self.complete(outcome)
     }
 
     /// Encodes an ADM the host worker streams from OPFS, without any pushed input.
@@ -216,6 +204,13 @@ impl Encoder {
             category: FailureCategory::InvalidInput,
             detail: "host streaming is only available on the browser target".to_owned(),
         });
+        self.complete(outcome)
+    }
+
+    fn complete(
+        &mut self,
+        outcome: Result<Vec<u8>, EncoderError>,
+    ) -> Result<EncoderStatus, EncoderError> {
         match outcome {
             Ok(bytes) => {
                 self.output = Some(bytes);

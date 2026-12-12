@@ -1,18 +1,19 @@
 # 数据流
 
-当前可执行调用图：
-
 ```mermaid
 flowchart TD
-  M[CLI main] --> H[help / version: exit 0]
-  M --> E[encode]
-  E --> A[application::encode]
-  A --> D[domain::state::EncodeError::BackendUnavailable]
-  D --> R[stderr / exit 2]
-  M --> U[unknown command: exit 2]
+  CLI -->|encode| ADM[encode_request]
+  WASM -->|resident / streamed| ADM
+  CLI -->|encode-pcm| PCM[pcm_command]
+  PCM -->|file| File[pcm_encode]
+  PCM -->|pipe / custom dialnorm| Stream[pcm_transport]
+  Stream --> Session[PcmEncoderSession]
+  CAPI --> Session
 ```
 
-encode 不读取路径、不启动进程、不打开文件。其余 domain 模块、io 和 validation 均不在当前调用图中。
+ADM 路径由 pipeline 准备输入，调用 `jocforge_application::encode` 做 F15 准入并执行返回的计划。PCM 文件路径可做计量预扫；单遍路径通过会话提交和拉取完整 AU。CLI 负责参数与退出码，不在入口实现编解码算法。
+
+## 早期 F01G 候选路径记录
 
 已验证的 F01G candidate 子路径是调用者显式提供 AXML/CHNA metadata payload → `selected_adm_graph` 的 typed physical graph/ATU UID/source-index identity receipt → candidate `adm_object_events` 零起点/单block/样本域 admission → 同candidate raw DBMD payload 经现有parser → physical-host join → candidate control52 set。它不在 CLI `encode` 调用图内，且 SOURCE_BINDING_TO_SELECTED_JOB 仍为 `UNRESOLVED`；F01E job vectors 的 N=6,522,906 与 candidate WAV receipt 的 N=13,888,071 不可合并。它不读取WAV/data/PCM内容，不产生prefix11 geometry、installed48 numeric state 或control38。
 

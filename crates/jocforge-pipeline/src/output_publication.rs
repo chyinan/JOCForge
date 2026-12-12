@@ -5,13 +5,11 @@
 use jocforge_application::flat7x_pair_output::Flat7xElementaryStreamStageProposal;
 #[cfg(not(target_arch = "wasm32"))]
 use jocforge_application::flat7x_pair_output::Flat7xStreamVerifier;
-use jocforge_application::flat7x_pair_source::Flat7xPairI0FrameCandidate;
 use jocforge_application::{
     PreparedJobInput,
     flat7x_pair_output::{
         Flat7xAuAppendProposal, Flat7xAuAttemptRetirement, Flat7xAuOutputAfterProposal,
-        Flat7xAuOutputOwner, Flat7xAuSourceReceiptInput, Flat7xOpaqueD0FrameInput,
-        Flat7xPairAppendProposalError, Flat7xSourceGeneration, stage_receipted_i0_with_opaque_d0,
+        Flat7xAuOutputOwner, Flat7xPairAppendProposalError,
     },
     output_publication::{
         AdmittedProductionPlan, AttemptId, OutputConfiguration, OutputFinalizedProposal,
@@ -280,10 +278,6 @@ impl ProgrammeOutputStaging {
         }
     }
 
-    /// Appends one domain-approved Flat7x I0+D0 proposal through the existing atomic adapter.
-    ///
-    /// The proposal type carries F15's validated paired source receipts. The Flat7x CLI source
-    /// stage calls this after the same-source I0/D0 and Integrity proposals have been prepared.
     /// Copies the complete staged stream out of the memory core.
     ///
     /// The browser publishes into an owned buffer, and the Flat7x candidate capture needs the bytes
@@ -302,6 +296,10 @@ impl ProgrammeOutputStaging {
         self.inner.as_ref().and_then(|core| core.first_failure())
     }
 
+    /// Appends one domain-approved Flat7x I0+D0 proposal through the existing atomic adapter.
+    ///
+    /// The proposal type carries F15's validated paired source receipts. The Flat7x CLI source
+    /// stage calls this after the same-source I0/D0 and Integrity proposals have been prepared.
     pub(crate) fn append_flat7x_au<'a>(
         &mut self,
         binding: &ProgrammeOutputBinding,
@@ -327,30 +325,6 @@ impl ProgrammeOutputStaging {
         staging
             .append_flat7x_au(proposal)
             .map_err(Flat7xOutputAppendFailure::Append)
-    }
-
-    /// Joins the source-bound I0 candidate and caller-owned opaque D0 frame to F15 and the existing
-    /// atomic staging adapter for callers that supply a D0 frame through the opaque-frame seam.
-    #[allow(dead_code)] // No producer can currently supply the complete source-receipted pair.
-    pub(crate) fn append_flat7x_pair<'a>(
-        &mut self,
-        binding: &ProgrammeOutputBinding,
-        i0_frame: &Flat7xPairI0FrameCandidate,
-        i0_source_generation: Flat7xSourceGeneration,
-        d0_frame: Flat7xOpaqueD0FrameInput<'_>,
-        output_owner: Flat7xAuOutputOwner,
-        receipts: Flat7xAuSourceReceiptInput<'a>,
-    ) -> Result<Flat7xAuOutputAfterProposal<'a>, Flat7xPairOutputAppendFailure> {
-        let proposal = stage_receipted_i0_with_opaque_d0(
-            i0_frame,
-            i0_source_generation,
-            d0_frame,
-            output_owner,
-            receipts,
-        )
-        .map_err(Flat7xPairOutputAppendFailure::PairProposal)?;
-        self.append_flat7x_au(binding, proposal)
-            .map_err(Flat7xPairOutputAppendFailure::Output)
     }
 
     #[allow(unsafe_code)]

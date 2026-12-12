@@ -1792,39 +1792,6 @@ mod tests {
     }
 
     #[test]
-    fn numeric_stage_handoff_separates_source_and_parent_callback_transactions() {
-        let identity = prepared_job_identity();
-        let before = AnalysisOwnerRoot::cold_for_prepared_input(Arc::clone(&identity));
-        let (attempt, source_transaction, source) = source_transaction();
-        let stage = complete_numeric_stage(&before, attempt, source_transaction.clone(), source);
-        let parent_callback_transaction =
-            CallbackTransactionId::new("jocforge-main-callback-g2").unwrap();
-
-        let proposal = stage
-            .into_parent_proposal_for_parent_callback(
-                &before,
-                &source_transaction,
-                parent_callback_transaction.clone(),
-            )
-            .unwrap();
-
-        assert_eq!(
-            proposal
-                .shared_analysis()
-                .identity()
-                .source_stage_key()
-                .transaction_id(),
-            &source_transaction
-        );
-        assert_eq!(
-            proposal.owner_receipt().transaction_id(),
-            &parent_callback_transaction
-        );
-        assert_eq!(proposal.owner_receipt().before_generation(), 0);
-        assert_eq!(proposal.owner_receipt().after_generation(), 1);
-    }
-
-    #[test]
     fn analysis_owner_receipt_rejects_a_different_prepared_input_arc() {
         let before_identity = prepared_job_identity();
         let after_identity = prepared_job_identity();

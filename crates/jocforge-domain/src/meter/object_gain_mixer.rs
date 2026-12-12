@@ -619,7 +619,8 @@ mod tests {
             "fe58f1cf3da5faeb662404eff1118925e21b4515d295f9f26b8a81e70cd9dddf",
         );
 
-        let below_delta = DELTA_GATE.next_down();
+        // Both gates are positive normal f32s. Select their exact predecessors on Rust 1.85.
+        let below_delta = f32::from_bits(DELTA_GATE.to_bits() - 1);
         let staged = stage_one(
             &[row_with_target(&[
                 f64::from(below_delta),
@@ -663,7 +664,7 @@ mod tests {
 
         let staged = stage_one(
             &[row_with_target(&[
-                f64::from(EPSILON.next_down()),
+                f64::from(f32::from_bits(EPSILON.to_bits() - 1)),
                 0.0,
                 0.0,
                 0.0,

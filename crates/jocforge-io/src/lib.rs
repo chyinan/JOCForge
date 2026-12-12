@@ -1,5 +1,5 @@
 // pattern: Imperative Shell
-//! Reserved file adapters; no input or output implementation.
+//! Input readers, PCM adapters and staged output publication for the encode pipeline.
 
 pub mod atomic_output;
 pub mod bw64;

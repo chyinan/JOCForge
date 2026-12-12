@@ -1,6 +1,6 @@
 # 开发与验证
 
-这是一个 Rust 2024 工作区，分成领域逻辑、应用编排、文件读写、命令行和独立验证。编码使用 CLI。应用层的 `encode()` 入口目前仍返回 `SourcePipelineUnavailable`。`jocforge --help` 列出参数，`jocforge --version` 打印版本。结构说明见[架构文档](https://github.com/chyinan/JOCForge/blob/main/docs/architecture/ARCHITECTURE.md)。
+Rust 2024 工作区将领域逻辑、应用编排和文件读写分开。管线执行应用层准入的计划，提供 CLI、原生 C 和 WASM 入口，验证模块独立。`jocforge --help` 列出参数，`jocforge --version` 打印版本。结构说明见[架构文档](https://github.com/chyinan/JOCForge/blob/main/docs/architecture/ARCHITECTURE.md)。
 
 ```sh
 cargo fmt --all -- --check
@@ -9,6 +9,8 @@ cargo clippy --workspace --all-targets --locked
 cargo test --workspace --locked
 python scripts/check-boundaries.py
 ```
+
+本地边界检查需要 Python 3.11+ 和 Cargo，只读取工作区元数据，不核对源码哈希，也不需要工作站文件。用 `python scripts/test-boundaries.py` 验证规则本身。资产清单核对与码流回归是[独立检查](https://github.com/chyinan/JOCForge/blob/main/docs/architecture/TEST-STRATEGY.md)。
 
 ## 已测量的导出
 

@@ -1785,7 +1785,13 @@ mod tests {
             for step in 1..levels {
                 #[allow(clippy::cast_possible_truncation)]
                 let center = (-1.0 + 2.0 * f64::from(step) / f64::from(levels)) as f32;
-                for normalized in [center.next_down(), center, center.next_up(), -1.0, 0.0, 1.0] {
+                // Odd level counts give nonzero centers. Adjacent floats have adjacent
+                // bit patterns, in reverse order for negative centers (Rust 1.85).
+                assert!(center.is_normal());
+                let a = f32::from_bits(center.to_bits() - 1);
+                let b = f32::from_bits(center.to_bits() + 1);
+                let (down, up) = if center > 0.0 { (a, b) } else { (b, a) };
+                for normalized in [down, center, up, -1.0, 0.0, 1.0] {
                     let expected = (1..levels)
                         .take_while(|&boundary| {
                             let threshold = -1.0 + 2.0 * f64::from(boundary) / f64::from(levels);

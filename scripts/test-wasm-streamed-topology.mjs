@@ -37,10 +37,14 @@ async function encode(streamed, layout, dependentCount) {
         assert.equal(status, 0);
       }
     }
-    const status = streamed ? api.jocforge_wasm_encoder_finish_streamed(handle) : api.jocforge_wasm_encoder_finish(handle);
-    assert.equal(status, 1, 'expected an encoded bitstream');
-    return Buffer.from(new Uint8Array(api.memory.buffer,
+    const finish = streamed ? api.jocforge_wasm_encoder_finish_streamed : api.jocforge_wasm_encoder_finish;
+    assert.equal(finish(handle), 1, 'expected an encoded bitstream');
+    const bitstream = () => Buffer.from(new Uint8Array(api.memory.buffer,
       api.jocforge_wasm_encoder_bitstream_ptr(handle), api.jocforge_wasm_encoder_bitstream_len(handle)));
+    const bytes = bitstream();
+    assert.equal(finish(handle), 1, 'repeat finish keeps the pending bitstream available');
+    assert.deepEqual(bitstream(), bytes, 'repeat finish preserves the first bitstream');
+    return bytes;
   } finally {
     api.jocforge_wasm_encoder_destroy(handle);
   }
