@@ -1,6 +1,6 @@
 # Development and verification
 
-The Rust 2024 workspace is split into domain logic, application orchestration, file I/O, the CLI and independent validation. Encode with the CLI. The application `encode()` entry still returns `SourcePipelineUnavailable`. `jocforge --help` lists the flags, and `jocforge --version` prints the version. See the [architecture guide](https://github.com/chyinan/JOCForge/blob/main/docs/architecture/ARCHITECTURE.md).
+The Rust 2024 workspace separates domain logic, application orchestration and file I/O. The pipeline executes the plan admitted by the application, with CLI, native C and WASM entry points and separate validation. `jocforge --help` lists the flags, and `jocforge --version` prints the version. See the [architecture guide](https://github.com/chyinan/JOCForge/blob/main/docs/architecture/ARCHITECTURE.md).
 
 ```sh
 cargo fmt --all -- --check
@@ -9,6 +9,8 @@ cargo clippy --workspace --all-targets --locked
 cargo test --workspace --locked
 python scripts/check-boundaries.py
 ```
+
+The local boundary check needs Python 3.11+ and Cargo. It reads workspace metadata, not source hashes or workstation files. Run `python scripts/test-boundaries.py` to test the policy itself. The optional asset inventory and bitstream regressions are [separate checks](https://github.com/chyinan/JOCForge/blob/main/docs/architecture/TEST-STRATEGY.md).
 
 ## Measured export
 

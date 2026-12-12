@@ -4,7 +4,15 @@
 
 F05O rowdata 与 F05T trim-section direct-slice 测试只验证各自 machine-map 登记的洗白向量和拒绝边界。它们不表示完整 codec/JOC/E-AC-3 conformance、产品音频正确性、W04 或最终产品验收；这些仍为 `NOT_RUN`。
 
-当前 3 个 CLI 集成测试验证 help/version、编码拒绝且已有文件不变、旧命令拒绝。边界脚本检查当前 crate 依赖、算法根隔离与 domain 的 I/O 词法违规。它是工程防护，不是形式化的 Rust 语义证明。
+`migration_boundary` 运行 CLI，覆盖 help/version、编码帮助、非法参数不得改写已有文件、拒绝旧命令。它不验证 crate 分层。
+
+### 工作区边界（Python 3.11+ 与 Cargo）
+
+- `python scripts/check-boundaries.py` 使用 `cargo metadata --locked --offline --no-deps` 检查[生产依赖方向](DEPENDENCY-RULES.md)、限定在原生端的依赖、构建脚本归属、非开发依赖中的 `test-support` 及工作区 `unsafe_code` 设置。检查直接声明，包括重命名、可选和特定平台依赖；不解析 Rust 源码、不校验文件哈希，也不证明传递依赖或特定构建下的运行时行为。
+- `python scripts/test-boundaries.py` 在临时工作区验证上述规则，不需要历史资料。CI 的 Rust 编译和 CLI 测试与这两条本地命令相互独立。
+- 可选的 `python scripts/check-inventory.py` 仅核对历史实现清单中指向 `crates/` 和 `scripts/` 的文件记录。源码、Cargo 清单和文本测试夹具只检查存在性；登记的二进制向量、回放脚本和参数资产仍按长度及 SHA-256 核验。它不会更新清单，不能代替 Rust 向量测试或 `scripts/golden-vectors.py` 的编码输出逐字节回归。
+
+旧工作站审计及配套变异用例保存在 [cb4a9c1f 的 scripts](https://github.com/chyinan/JOCForge/tree/cb4a9c1f444c682a1b320f9db7eff527b08f35f9/scripts)。重放旧流程需要对应版本的实现清单和工作站上的 `IMPLEMENTER_PACKAGE`、补充包等资料。当前检查不会重放那些历史审批记录，也不根据函数名、源码片段或文档字面值判断编码行为。
 
 权威规格已经选择 48 kHz、1,536 samples/AU 和 4,096 bytes/AU。后续测试按批准包新增：有界输入截断/溢出、PCM 字节与时钟会计、每 owner cold/reset/fatal、receipt 不变性、规范 wire 向量和独立外部解析/解码/最终输出比较。参数、阈值和表必须逐项绑定 `PARAMETER-MAP.md`，缺项则拒绝放行。
 
@@ -28,4 +36,4 @@ validation 的 structural parser、channel-map、topology、frame report 和 W04
 
 AC-3 I0 block-zero tests use deterministic synthetic PCM impulses, explicit exponent/BAP/DRC/coupling/delta/gain/quantizer inputs, a scalar ETSI long-transform check, and BAP 1/2/4 group vectors across every full-band and final LFE exponent-set boundary. The validation-only AC-3 parser checks the supported syntax branch and exact bit cursor; these results cover one production-disabled block and do not establish six-block rate fit, frame parse/decode or product output.
 
-验证命令：fmt/check/clippy/test --locked 和 `python -X utf8 -B scripts/check-boundaries.py`。CI 在 Windows 和 Linux 运行。`INDEPENDENT_IMPLEMENTATION_VALIDATION` 和 `PRODUCT_ACCEPTANCE/W04` 仍为 `NOT_RUN`，不得由静态检查或单元测试替代。
+Rust CI 在 Windows 和 Linux 运行 fmt、check、Clippy 及选定的测试；本地另跑工作区边界检查。`INDEPENDENT_IMPLEMENTATION_VALIDATION` 和 `PRODUCT_ACCEPTANCE/W04` 仍为 `NOT_RUN`，不得由静态检查或单元测试替代。
