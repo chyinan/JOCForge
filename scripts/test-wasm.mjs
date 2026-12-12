@@ -30,12 +30,16 @@ const status = withBytes(Buffer.from('RIFF'), (pointer, length) =>
 assert.equal(status, 0, 'partial input is retained');
 assert.equal(api.jocforge_wasm_encoder_finish(handle), -1, 'truncated RIFF is rejected');
 assert.equal(api.jocforge_wasm_encoder_error_category(handle), 0);
+assert.equal(api.jocforge_wasm_encoder_finish(handle), -1, 'a repeated finish retains the input error');
+assert.equal(api.jocforge_wasm_encoder_error_category(handle), 0);
 api.jocforge_wasm_encoder_destroy(handle);
 assert.equal(api.jocforge_wasm_encoder_finish(handle), -1, 'destroyed handle rejected');
 // A host with no OPFS file can instantiate the same module; streaming fails as input, not linkage.
 const noFile = api.jocforge_wasm_encoder_create();
 assert.notEqual(noFile, 0);
 assert.equal(api.jocforge_wasm_encoder_finish_streamed(noFile), -1);
+assert.equal(api.jocforge_wasm_encoder_error_category(noFile), 0);
+assert.equal(api.jocforge_wasm_encoder_finish_streamed(noFile), -1, 'a repeated streamed finish retains the input error');
 assert.equal(api.jocforge_wasm_encoder_error_category(noFile), 0);
 api.jocforge_wasm_encoder_destroy(noFile);
 console.log('wasm abi: PASS');
