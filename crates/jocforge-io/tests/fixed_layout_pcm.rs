@@ -317,6 +317,22 @@ fn hash_covers_entire_container_and_rewinds_the_handle() {
 }
 
 #[test]
+fn bw64_ignores_ds64_dummy_words_but_rf64_checks_sample_count() {
+    let format = wave_format(1, 6, 16, None);
+    let samples = [0x00, 0x40].repeat(6);
+    for dummy in [2_u64, 1_u64 << 32] {
+        let mut bytes = wave(*b"BW64", &format, &samples);
+        bytes[36..44].copy_from_slice(&dummy.to_le_bytes());
+        let mut reader = PcmReader::wave(Cursor::new(&bytes), layout("5.1"), None).unwrap();
+        assert_eq!(reader.frame_count(), Some(1));
+        assert_eq!(reader.read_frames(1).unwrap(), [0.5; 6]);
+
+        bytes[..4].copy_from_slice(b"RF64");
+        assert!(PcmReader::wave(Cursor::new(bytes), layout("5.1"), None).is_err());
+    }
+}
+
+#[test]
 fn short_rf64_and_bw64_sizes_accept_zero_or_matching_ds64_entries() {
     for id in [*b"RF64", *b"BW64"] {
         let mut bytes = wave(id, &wave_format(1, 6, 16, None), &[0; 12]);
