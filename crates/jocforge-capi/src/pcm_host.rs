@@ -38,7 +38,6 @@ pub struct JocforgePcmError {
 }
 
 #[repr(C)]
-#[derive(Default)]
 pub struct JocforgePcmAu {
     data: *const u8,
     size: usize,
@@ -46,6 +45,20 @@ pub struct JocforgePcmAu {
     epoch: u64,
     valid_samples: u32,
     skip_samples: u32,
+}
+
+// Rust 1.85 cannot derive Default for the borrowed byte pointer.
+impl Default for JocforgePcmAu {
+    fn default() -> Self {
+        Self {
+            data: ptr::null(),
+            size: 0,
+            pts_samples: 0,
+            epoch: 0,
+            valid_samples: 0,
+            skip_samples: 0,
+        }
+    }
 }
 
 #[repr(C)]
