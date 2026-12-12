@@ -1,5 +1,5 @@
 // pattern: Functional Core
-//! Selected input value preparation and the currently unavailable encode boundary.
+//! Prepares selected inputs, coordinates owners and admits encoding plans for the pipeline.
 
 pub use jocforge_domain::frontend::job_configuration::FileRenderTiming;
 use jocforge_domain::frontend::job_configuration::{

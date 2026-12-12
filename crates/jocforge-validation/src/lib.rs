@@ -1,5 +1,5 @@
 // pattern: Imperative Shell
-//! Independent validation adapters are reserved, with no historical gates or fixtures.
+//! Independent AC-3 audio block parser and reserved validation interfaces.
 //! External tools may decode or compare only; they cannot serve production encoding.
 
 pub mod ac3_audio_block_parser;

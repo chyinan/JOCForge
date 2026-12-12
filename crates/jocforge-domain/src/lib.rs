@@ -1,5 +1,5 @@
 // pattern: Functional Core
-//! Domain boundaries only. Algorithms require an approved specification.
+//! Selected-profile codec, metering, spatial processing and typed state transitions.
 
 pub mod analysis;
 pub mod codec;

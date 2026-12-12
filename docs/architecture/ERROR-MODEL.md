@@ -1,6 +1,6 @@
 # 错误模型
 
-当前可执行路径仍只有 domain 的 BackendUnavailable 和 CLI 的 invalid command。帮助/版本退出 0，编码不可用或无效参数退出 2。错误为小写、可行动的片段。输入路径和输出路径目前完全不被解析或触碰。
+CLI 的帮助、版本和成功编码返回 0。参数不合法或编码失败时，CLI 向 stderr 报错并返回 2。文件路径由实际输入和发布流程处理；`jocforge_application::encode` 只返回准入计划或 `EncodeError`，不执行文件写入。
 
 批准错误分类包括 `UNSUPPORTED_PROFILE`、输入/shape、参数身份、时钟/generation、容量、候选不可行、无可接受候选、queue transaction、完整性、durable I/O 和 programme retired。后续 domain API 必须用枚举承载规范条件和类型化上下文；I/O 错误由 shell 附路径和底层原因。application 保留错误类别。
 
