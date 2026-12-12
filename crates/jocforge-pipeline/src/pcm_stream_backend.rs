@@ -174,8 +174,8 @@ impl PcmStreamBackend {
         if frame.is_some() != (index.value() >= 2) {
             return Err("live source generation mismatch".into());
         }
-        let output = match frame {
-            Some(frame) if let Some(mix) = mix.as_ref() => {
+        let output = match (frame, mix.as_ref()) {
+            (Some(frame), Some(mix)) => {
                 let accepted = committed
                     .source_cursor_samples()
                     .checked_add(actual_samples as u64)
@@ -194,12 +194,12 @@ impl PcmStreamBackend {
                     crate::source_execution::stage_live_pair,
                 )?
             }
-            Some(frame) => self.sources.encode(
+            (Some(frame), None) => self.sources.encode(
                 frame.projection(),
                 frame.reader_receipt(),
                 self.providers.spatial_audio().qmf_receiver_functional(),
             )?,
-            None => None,
+            (None, _) => None,
         };
         if let Some(candidate) = candidate {
             self.reader = candidate.into_parts().0;
