@@ -19,8 +19,5 @@ jocforge-domain = { path = "../jocforge-domain", version = "1.2.1", default-feat
 serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
 sha2 = { version = "=0.10.9", default-features = false }
 
-[dev-dependencies]
-sha2 = { version = "=0.10.9", default-features = false }
-
 [lints]
 workspace = true
