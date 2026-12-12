@@ -13485,9 +13485,7 @@ def check_f12_flat7x_source_bound_i0_d0_au_candidate(root, d):
         and "NumericPlanReceipt::from_parent_for_test" in app
         and "pub fn stage_receipted_i0_with_opaque_d0" in pair_output
         and "i0_source_generation: Flat7xSourceGeneration" in pair_output
-        and "pub(crate) fn append_flat7x_pair" in rust_code_without_comments(
-            (root / "crates/jocforge-pipeline/src/output_publication.rs").read_text(encoding="utf-8")
-        )
+        and "pub(crate) fn append_flat7x_pair_with_output_proposal<" in cli_output
         and "Flat7xD0PcmRows" in rust_code_without_comments(
             (root / "crates/jocforge-domain/src/profile/flat7x_source_role_map.rs").read_text(encoding="utf-8")
         )
