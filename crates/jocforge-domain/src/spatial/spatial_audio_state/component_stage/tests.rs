@@ -39,6 +39,8 @@ const PARAMETER_GENERATION_BYTES: &[u8] = include_bytes!(
 const WHOLE_SPATIAL_BYTES: &[u8] = include_bytes!(
     "../../../../tests/fixtures/f04_component/F04-WHOLE-SPATIAL-CHAIN-VERIFICATION.json"
 );
+// Only this vector lives outside the packaged crate.
+#[cfg(feature = "test-support")]
 const ACTIVE_MATRIX_INPUTS: &[u8] = include_bytes!(
     "../../../../../../outputs/IMPLEMENTER_SUPPLEMENTS/SPATIAL-ACTIVE-MATRIX-REPRESENTATION-ADAPTER-V1/INPUT-ONLY-VECTORS.json"
 );
@@ -1643,6 +1645,7 @@ fn component_stage_error_codes_are_explicit_local_translations() {
     );
 }
 
+#[cfg(feature = "test-support")]
 #[test]
 fn compact_active_matrix_scatter_and_gather_preserve_slots_and_words() {
     let vectors: Value = serde_json::from_slice(ACTIVE_MATRIX_INPUTS).unwrap();
