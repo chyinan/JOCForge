@@ -220,11 +220,11 @@ impl FixedLayoutMeter {
             let take = samples.len().min(block_samples - self.pending.len());
             self.pending.extend_from_slice(&samples[..take]);
             samples = &samples[take..];
-            if self.pending.len() == block_samples
-                && let Err(e) = self.advance(MeterCallbackPhase::NormalSource)
-            {
-                self.failed = true;
-                return Err(e);
+            if self.pending.len() == block_samples {
+                if let Err(e) = self.advance(MeterCallbackPhase::NormalSource) {
+                    self.failed = true;
+                    return Err(e);
+                }
             }
         }
         self.received = total;

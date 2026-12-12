@@ -21,7 +21,7 @@ fn object_numeric_xml_whitespace_preserves_the_bitstream() {
                 wave.extend(b"axml");
                 wave.extend(u32::try_from(xml.len()).unwrap().to_le_bytes());
                 wave.extend(xml.as_bytes());
-                if !xml.len().is_multiple_of(2) {
+                if xml.len() % 2 != 0 {
                     wave.push(0);
                 }
             } else {
