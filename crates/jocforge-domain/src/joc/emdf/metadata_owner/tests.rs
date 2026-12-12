@@ -299,9 +299,7 @@ fn test_callback_transaction_id(
 }
 
 fn flat7x_receipt_pair_vector() -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-        "../../outputs/IMPLEMENTER_SUPPLEMENTS/FLAT7X-F15-RECEIPT-PAIR-INPUT-ONLY-V1/INPUT-ONLY-VECTORS.json",
-    );
+    let path = fixture_root().join("FLAT7X-F15-RECEIPT-PAIR-INPUT-ONLY-V1.json");
     serde_json::from_slice(&std::fs::read(path).expect("Wash receipt-pair vector is present"))
         .expect("Wash receipt-pair vector is valid JSON")
 }
