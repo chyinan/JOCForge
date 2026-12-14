@@ -165,3 +165,80 @@ jobs:
               --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" "${note_args[@]}"
           fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name)  \(.size) bytes"'
+
+  publish-crates:
+    name: Publish the five release crates
+    needs: release
+    if: >-
+      github.repository == 'chyinan/JOCForge' && vars.PUBLISH_CRATES_IO == 'true' &&
+      github.event_name == 'push' && github.event.created && !github.event.deleted &&
+      startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && !contains(github.ref_name, '+')
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    concurrency: crates-io-${{ github.ref }}
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify stable release and tag on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
+          git merge-base --is-ancestor HEAD origin/main
+          gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease,tagName |
+            jq -e --arg tag "$GITHUB_REF_NAME" '.tagName == $tag and .isDraft == false and .isPrerelease == false'
+
+      - name: Package and check immutable versions
+        id: plan
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          crates=(jocforge-domain jocforge-application jocforge-io jocforge-pipeline jocforge)
+          version=${GITHUB_REF_NAME#v}
+          metadata=$(cargo metadata --locked --no-deps --format-version 1)
+          args=()
+          for name in "${crates[@]}"; do
+            jq -e --arg name "$name" --arg v "$version" \
+              'any(.packages[]; .name == $name and .version == $v)' <<< "$metadata"
+            args+=(-p "$name")
+          done
+          cargo package --locked --registry crates-io "${args[@]}"
+
+          # All five names already exist. Fail closed on a missing or unreadable index.
+          pending=()
+          for name in "${crates[@]}"; do
+            archive="target/package/$name-$version.crate"
+            sha=$(sha256sum "$archive")
+            status=$(curl --fail --silent --show-error --retry 3 --max-time 30 "https://index.crates.io/jo/cf/$name" |
+              jq -ser --arg name "$name" --arg v "$version" --arg sha "${sha%% *}" '
+                if length == 0 or any(.[]; .name != $name or (.vers | type) != "string") then
+                  error("Invalid index for " + $name)
+                elif all(.[]; .vers != $v) then "missing"
+                elif any(.[]; .vers == $v and .yanked == false and .cksum == $sha) then "published"
+                else error("Yanked or different archive: " + $name + "@" + $v) end')
+            if [[ "$status" == missing ]]; then pending+=(-p "$name"); fi
+          done
+          echo "args=${pending[*]}" >> "$GITHUB_OUTPUT"
+
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.plan.outputs.args != ''
+        id: auth
+      - name: Publish missing crates in dependency order
+        if: steps.plan.outputs.args != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          PACKAGES: ${{ steps.plan.outputs.args }}
+        run: |
+          set -euo pipefail
+          read -ra args <<< "$PACKAGES"
+          cargo publish --locked --registry crates-io "${args[@]}"
