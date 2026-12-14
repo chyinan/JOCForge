@@ -313,6 +313,23 @@ impl PreparedJobInputIdentity {
         line_drc: SelectedDrcProfile,
         rf_drc: SelectedDrcProfile,
     ) -> Result<Self, PreparedJobInputIdentityError> {
+        Self::for_pcm_with_dialnorm(resource, provenance, line_drc, rf_drc, None)
+    }
+
+    /// Admits a measured fixed programme with an optional playback level.
+    pub fn for_pcm_with_dialnorm(
+        resource: PreparedInputResourceIdentity,
+        provenance: PreparedPcmProvenance,
+        line_drc: SelectedDrcProfile,
+        rf_drc: SelectedDrcProfile,
+        dialnorm_db: Option<i8>,
+    ) -> Result<Self, PreparedJobInputIdentityError> {
+        let custom_dialnorm = dialnorm_db
+            .map(|level| {
+                CustomDialnorm::from_decibels(level)
+                    .ok_or(PreparedJobInputIdentityError::InvalidProgrammeMetadata)
+            })
+            .transpose()?;
         let pcm_bytes = provenance
             .source_samples
             .checked_mul(provenance.scene.order().len() as u64)
@@ -328,7 +345,14 @@ impl PreparedJobInputIdentity {
             _ => (),
         }
         let mut hash = Sha256::new();
-        hash.update(b"jocforge.fixed-pcm.configuration.v1\0fixed-scene-oar-5.1-v1\0bs1770-4\0dialogue-off\0auto-dialnorm\0full-programme\0no-leading-or-trailing-silence\0default-trims\0");
+        hash.update(b"jocforge.fixed-pcm.configuration.v1\0fixed-scene-oar-5.1-v1\0bs1770-4\0dialogue-off\0");
+        if let Some(level) = custom_dialnorm {
+            hash.update(b"custom-dialnorm\0");
+            hash.update([level.code()]);
+        } else {
+            hash.update(b"auto-dialnorm\0");
+        }
+        hash.update(b"full-programme\0no-leading-or-trailing-silence\0default-trims\0");
         hash.update(48_000_u32.to_le_bytes());
         for field in [
             CHANNEL_SCENE_SCHEMA,
@@ -356,7 +380,7 @@ impl PreparedJobInputIdentity {
                 config_sha256: hash.finalize().into(),
                 job_xml_sha256: None,
                 selected_input_kind: SelectedInputKind::FixedPcm,
-                custom_dialnorm: None,
+                custom_dialnorm,
             },
             provenance: InputProvenance::Pcm {
                 source: provenance,
@@ -543,6 +567,31 @@ mod tests {
             )
         };
         let declared = identity(resource, pcm(scene.clone())).unwrap();
+        let with_level = |level| {
+            PreparedJobInputIdentity::for_pcm_with_dialnorm(
+                resource,
+                pcm(scene.clone()),
+                SelectedDrcProfile::None,
+                SelectedDrcProfile::None,
+                Some(level),
+            )
+        };
+        let custom = with_level(-24).unwrap().normalized_configuration();
+        assert_eq!(custom.custom_dialnorm().unwrap().code(), 24);
+        assert_ne!(
+            custom.config_sha256(),
+            declared.normalized_configuration().config_sha256()
+        );
+        assert_ne!(
+            custom.config_sha256(),
+            with_level(-23)
+                .unwrap()
+                .normalized_configuration()
+                .config_sha256()
+        );
+        for invalid in [-32, 0, 1] {
+            assert!(with_level(invalid).is_err());
+        }
         let mut swapped = layout.speakers().to_vec();
         swapped.swap(0, 1);
         let reordered =

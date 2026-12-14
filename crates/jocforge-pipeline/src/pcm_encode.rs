@@ -166,7 +166,6 @@ impl PcmFileRequest {
             || options.surround_trim_5_1 != defaults.surround_trim_5_1
             || options.metering_mode != "1770-4"
             || options.dialogue_intelligence
-            || options.custom_dialnorm.is_some()
             || options.speech_threshold != defaults.speech_threshold
             || options.preferred_downmix_mode != defaults.preferred_downmix_mode
             || options.loro_center_mix_level != defaults.loro_center_mix_level
@@ -286,11 +285,12 @@ fn encode_file(
     )
     .map_err(stage("PCM extent"))?;
     let identity = Arc::new(
-        PreparedJobInputIdentity::for_pcm(
+        PreparedJobInputIdentity::for_pcm_with_dialnorm(
             PreparedInputResourceIdentity::new(input_sha, resource_bytes),
             provenance,
             profiles[0],
             profiles[1],
+            request.options.custom_dialnorm,
         )
         .map_err(stage("PCM input admission"))?,
     );
