@@ -92,6 +92,12 @@ pub fn write_pcm_stream_file(
     }
     let mut staging = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     write_pcm_stream(reader, staging.as_file_mut(), config, admission)?;
+    if staging.as_file().metadata()?.len() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "PCM input produced no access units",
+        ));
+    }
     staging.as_file().sync_all()?;
     staging.persist_noclobber(path)?;
     Ok(())

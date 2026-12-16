@@ -231,6 +231,58 @@ fn invalid_input_options_report_the_error_without_publishing() {
 }
 
 #[test]
+fn empty_pcm_stdin_does_not_publish_a_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let encode = |output: &str, input: Stdio| {
+        Command::new(env!("CARGO_BIN_EXE_jocforge"))
+            .current_dir(root)
+            .args(["encode-pcm", "-", output])
+            .args([
+                "--channel-layout",
+                "5.1",
+                "--input-format",
+                "s16le",
+                "--sample-rate",
+                "48000",
+                "--joc-layout",
+                "idx3",
+                "--data-rate",
+                "1024",
+            ])
+            .stdin(input)
+            .output()
+            .unwrap()
+    };
+    let empty = encode("empty.ec3", Stdio::null());
+    assert_eq!(empty.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&empty.stderr);
+    assert!(
+        stderr.contains("PCM input produced no access units"),
+        "{stderr}"
+    );
+    assert!(!root.join("empty.ec3").exists());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+
+    let pcm = root.join("silent.pcm");
+    fs::write(&pcm, vec![0_u8; 1536 * 6 * 2]).unwrap();
+    let stdout = encode("-", Stdio::from(fs::File::open(&pcm).unwrap()));
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    assert_eq!(stdout.stdout.len(), 8192);
+    let file = encode("silent.ec3", Stdio::from(fs::File::open(&pcm).unwrap()));
+    assert!(
+        file.status.success(),
+        "{}",
+        String::from_utf8_lossy(&file.stderr)
+    );
+    assert_eq!(fs::read(root.join("silent.ec3")).unwrap(), stdout.stdout);
+}
+
+#[test]
 fn binary_pipe_emits_a_complete_au_before_eof() {
     let directory = tempfile::tempdir().unwrap();
     let pcm = cue_in_order([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
