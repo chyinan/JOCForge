@@ -260,9 +260,9 @@ pub(crate) fn admit_selected_object_events(
             .chain(std::iter::once(Ok(object_end)));
         // Preserve timelines already contiguous in samples. For decimal video-frame
         // times, rounding each duration separately can lose/gain a sample: accept
-        // those only when the entire authored timeline meets exactly in microseconds.
+        // those only when the entire authored timeline meets exactly in nanoseconds.
         let mut sample_contiguous = start_time.sample.value() == 0;
-        let mut authored_contiguous = start_time.micros == 0;
+        let mut authored_contiguous = start_time.nanos == 0;
         for (block, next) in blocks.iter().zip(boundaries) {
             let next = next?;
             let length = parse_timestamp(&block.block_duration, SAMPLE_RATE_HZ)?;
@@ -274,7 +274,7 @@ pub(crate) fn admit_selected_object_events(
                 .filter(|&width| width != 0)
                 .ok_or(SelectedAdmObjectEventError::DurationMismatch)?;
             sample_contiguous &= duration == length.sample.value();
-            authored_contiguous &= start_time.micros + length.micros == next.micros;
+            authored_contiguous &= start_time.nanos + length.nanos == next.nanos;
             start_time = next;
             if !sample_contiguous && !authored_contiguous {
                 return Err(SelectedAdmObjectEventError::DurationMismatch);
@@ -338,7 +338,7 @@ pub(crate) fn admit_selected_object_events(
 #[derive(Clone, Copy)]
 struct AdmTimestamp {
     sample: AdmSampleIndex,
-    micros: u128,
+    nanos: u128,
 }
 
 /// Implements F01G.4's binary64 operation sequence and returns an ADM sample index.
@@ -378,7 +378,7 @@ fn parse_timestamp(
         || !is_ascii_digits(minutes_text)
         || !is_ascii_digits(seconds_digits)
         || fractional_digits.is_some_and(|fraction| {
-            fraction.is_empty() || fraction.len() > 6 || !is_ascii_digits(fraction)
+            fraction.is_empty() || fraction.len() > 9 || !is_ascii_digits(fraction)
         })
     {
         return Err(SelectedAdmObjectEventError::InvalidTimestamp);
@@ -395,14 +395,14 @@ fn parse_timestamp(
     if minutes >= 60 || seconds >= 60 {
         return Err(SelectedAdmObjectEventError::InvalidTimestamp);
     }
-    let fractional_microseconds = match fractional_digits {
+    let fractional_nanoseconds = match fractional_digits {
         None => 0,
         Some(fraction) => {
             let parsed = fraction
                 .parse::<u64>()
                 .map_err(|_| SelectedAdmObjectEventError::InvalidTimestamp)?;
             parsed
-                .checked_mul(10_u64.pow(u32::try_from(6 - fraction.len()).unwrap_or(0)))
+                .checked_mul(10_u64.pow(u32::try_from(9 - fraction.len()).unwrap_or(0)))
                 .ok_or(SelectedAdmObjectEventError::TimestampOutOfRange)?
         }
     };
@@ -415,7 +415,7 @@ fn parse_timestamp(
         })
         .ok_or(SelectedAdmObjectEventError::TimestampOutOfRange)?;
 
-    let fraction_seconds = (fractional_microseconds as f64) / 1_000_000.0;
+    let fraction_seconds = (fractional_nanoseconds as f64) / 1_000_000_000.0;
     let seconds_with_fraction = fraction_seconds + (seconds as f64);
     let whole_seconds_f64 = whole_seconds as f64;
     let timestamp_seconds = whole_seconds_f64 + seconds_with_fraction;
@@ -430,8 +430,8 @@ fn parse_timestamp(
     let sample = rounded_samples.trunc() as u64;
     Ok(AdmTimestamp {
         sample: AdmSampleIndex::new(sample),
-        micros: (u128::from(whole_seconds) + u128::from(seconds)) * 1_000_000
-            + u128::from(fractional_microseconds),
+        nanos: (u128::from(whole_seconds) + u128::from(seconds)) * 1_000_000_000
+            + u128::from(fractional_nanoseconds),
     })
 }
 
@@ -621,6 +621,17 @@ mod tests {
             timeline(xml).unwrap(),
             [(0, 1602), (1602, 1601), (3203, 1602)]
         );
+        // Three 29.97 fps blocks with nanosecond decimal boundaries.
+        let nanos = xml
+            .replace(".033367", ".033366667")
+            .replace(".033366\"", ".033366666\"")
+            .replace(".066733", ".066733333")
+            .replace(".100100", ".100100000");
+        assert_eq!(timeline(&nanos).unwrap(), timeline(xml).unwrap());
+        assert_eq!(
+            timeline(&nanos.replace(".033366666\"", ".033366665\"")),
+            Err(super::SelectedAdmObjectEventError::DurationMismatch)
+        );
         // Preserve an existing sample-contiguous timeline even when the lexical
         // endpoints disagree by a microsecond.
         let xml_without_frame_count = xml
@@ -636,6 +647,27 @@ mod tests {
             assert_eq!(
                 timeline(&xml.replace(".033366", duration)),
                 Err(super::SelectedAdmObjectEventError::DurationMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn nanosecond_timestamps_distinguish_both_sides_of_a_sample_midpoint() {
+        for (time, sample) in [
+            ("00:00:00.0000104", 0),
+            ("00:00:00.00001042", 1),
+            ("00:00:00.000010416", 0),
+            ("00:00:00.000010417", 1),
+            ("00:00:00.000031249", 1),
+            ("00:00:00.000031250", 2),
+            ("00:00:00.000031251", 2),
+            ("00:00:01.000010417", 48_001),
+        ] {
+            assert_eq!(
+                super::timestamp_to_sample_index(time, 48_000)
+                    .unwrap()
+                    .value(),
+                sample
             );
         }
     }
