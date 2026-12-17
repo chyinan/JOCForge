@@ -45,3 +45,24 @@ specifications and legitimately redistributable references. By intentionally
 submitting a contribution for inclusion in JOCForge, you submit it under the
 Apache License, Version 2.0, unless you clearly state otherwise. No separate
 CLA or DCO sign-off is required for this first release.
+
+## Publishing a release to crates.io
+
+One-time setup for a maintainer:
+
+1. Create the GitHub environment `crates-io`, restricted to release tags (`v*`).
+2. In **Settings → Trusted Publishing** for each existing crate (`jocforge-domain`,
+   `jocforge-application`, `jocforge-io`, `jocforge-pipeline`, `jocforge`), register
+   GitHub owner `chyinan`, repository `JOCForge`, workflow filename `release.yml`
+   and environment `crates-io`. [Trusted Publishing](https://crates.io/docs/trusted-publishing)
+   requires an initial publication for any new crate; no long-lived secret is needed here.
+3. Set the GitHub repository **Actions variable** `PUBLISH_CRATES_IO=true` last.
+   Until enabled, GitHub Releases continue without registry uploads.
+
+Bump the workspace version, internal dependency versions and lockfile together.
+Push a new stable `vX.Y.Z` tag on a commit reachable from `main`. After all four
+builds and the public GitHub Release succeed, the tag job verifies the five
+packages and publishes missing versions in dependency order. Manual asset rebuilds
+and prerelease tags never publish crates. To recover from a partial upload, rerun
+the failed job **on the same tag push**. Matching archives are skipped; a yanked
+or different archive stops publication. Never move the tag to reuse a version.
