@@ -42,7 +42,8 @@ use jocforge_application::{
         SubstreamTopology, resolve_selected_profile,
     },
     output_publication::{AttemptId, OutputStagingOwnerId},
-    parse_selected_job_file_references, prepare_selected_job_input,
+    parse_selected_job_file_references, prepare_reconstructed_5_1_job_input,
+    prepare_selected_job_input,
     reader_eof_callback::{
         ReaderEofActualSampleCount, ReaderEofMachine, ReaderEofNormalCallbackClock,
         ReaderEofPaddingSampleCount, ReaderEofReplacementCandidate,
@@ -331,6 +332,7 @@ pub fn encode_browser_request(
         object_count: objects,
         surround_ex,
         resource,
+        reconstructed_5_1: false,
     })?;
     match product {
         RunProduct::Bytes(bytes) => Ok(bytes),
@@ -1101,6 +1103,7 @@ pub fn encode_staged_file_with_structure(
         object_count: options.joc_objects,
         surround_ex: options.surround_ex,
         resource: None,
+        reconstructed_5_1: false,
     })
     .map(|_| ())
 }
@@ -1126,6 +1129,7 @@ fn run_worker_with_progress(
         object_count: JocObjectCount::Fifteen,
         surround_ex: 1,
         resource: None,
+        reconstructed_5_1: false,
     })
     .map(|_| ())
 }
@@ -1151,6 +1155,7 @@ pub fn encode_substream_layout(
         object_count: JocObjectCount::Fifteen,
         surround_ex: 1,
         resource: None,
+        reconstructed_5_1: false,
     })
     .map(|_| ())
 }
@@ -1188,6 +1193,7 @@ pub fn encode_xml_substream_layout(
         object_count: JocObjectCount::Fifteen,
         surround_ex: 1,
         resource: None,
+        reconstructed_5_1: false,
     })
     .map(|_| ())
 }
@@ -1258,6 +1264,33 @@ pub fn encode_native_with_ex(
         object_count,
         surround_ex,
         resource: None,
+        reconstructed_5_1: false,
+    })
+    .map(|_| ())
+}
+
+/// Native CLI-only support for the initial reconstructed ADM admission family.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn encode_reconstructed_5_1_adm(
+    input_path: &Path,
+    output_path: &Path,
+) -> Result<(), EncodeRequestError> {
+    run_encode_worker(EncodeWorkerRequest {
+        input_path,
+        output_path,
+        codec_rate: Some(CodecRateProfile::Kbps1024),
+        authored_job_xml: None,
+        structure: (
+            JocReconstructionLayout::ExistingSelectedFivePointOne,
+            EmdfCarriageProfile::DeployedCompat,
+        ),
+        progress: None,
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+        topology: None,
+        object_count: JocObjectCount::Fifteen,
+        surround_ex: 1,
+        resource: None,
+        reconstructed_5_1: true,
     })
     .map(|_| ())
 }
@@ -1274,6 +1307,7 @@ struct EncodeWorkerRequest<'a> {
     object_count: JocObjectCount,
     surround_ex: u8,
     resource: Option<std::sync::Arc<[u8]>>,
+    reconstructed_5_1: bool,
 }
 
 fn run_encode_worker(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeRequestError> {
@@ -1349,6 +1383,7 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         object_count,
         surround_ex,
         resource,
+        reconstructed_5_1,
     } = request;
     let (joc_layout, signalling) = structure;
     let surround_ex = match surround_ex {
@@ -1460,7 +1495,12 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         parsed.channels(),
         parsed.pcm_bits(),
     );
-    let prepared = prepare_selected_job_input(
+    let prepare = if reconstructed_5_1 {
+        prepare_reconstructed_5_1_job_input
+    } else {
+        prepare_selected_job_input
+    };
+    let prepared = prepare(
         run_identity.programme.clone(),
         &job_xml,
         wave,
@@ -1485,14 +1525,24 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         return Err(EncodeRequestError::UnsupportedDataRate);
     }
     let data_rate_kbps = prepared.configuration().bit_rate_kbps();
-    let parsed = parsed
-        .with_adm_channel_projection(
+    let source_channels = parsed.channels();
+    let parsed = if reconstructed_5_1 {
+        parsed.with_reconstructed_5_1_projection()
+    } else {
+        parsed.with_adm_channel_projection(
             prepared.graph().graph().bed_mix_sources(),
             prepared.graph().graph().unused_file_channels(),
         )
-        .map_err(EncodeRequestError::Riff)?
-        .with_render_timeline(prepared.configuration().render_timeline())
-        .map_err(EncodeRequestError::Riff)?;
+    }
+    .map_err(EncodeRequestError::Riff)?
+    .with_render_timeline(prepared.configuration().render_timeline())
+    .map_err(EncodeRequestError::Riff)?;
+    if reconstructed_5_1 {
+        eprintln!(
+            "ADM ingress: OpenJOC reconstructed 5.1; {source_channels} original tracks, {} encoder lanes (4 generated silent); encoder defaults: manual neutral 5.1 trim, warm trim mode 0, Surround EX source control 0, track flags/enums 0; not recovered authored DBMD controls",
+            parsed.channels(),
+        );
+    }
     let data_bytes =
         u64::try_from(parsed.data_payload_bytes()).map_err(|_| EncodeRequestError::InputExtent)?;
     let prepared = prepared

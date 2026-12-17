@@ -24,6 +24,7 @@ pub enum DbmdSectionError {
     DuplicateSection,
     NonzeroTerminatorTail,
     RequiredSectionMissing,
+    ReconstructedMarker,
     Section9Length,
     AuthoredModeUnsupported,
     Section10Length,
@@ -42,6 +43,7 @@ impl DbmdSectionError {
             Self::DuplicateSection => "DBMD_DUPLICATE_SECTION",
             Self::NonzeroTerminatorTail => "DBMD_TERMINATOR",
             Self::RequiredSectionMissing => "DBMD_SECTION_REQUIRED",
+            Self::ReconstructedMarker => "DBMD_RECONSTRUCTED_MARKER_REQUIRED",
             Self::Section9Length | Self::AuthoredModeUnsupported => "DBMD_AUTHORED_MODE",
             Self::Section10Length | Self::TrackTableInvalid => "DBMD_TRACK_TABLE",
             Self::BedFieldMismatch => "DBMD_BED_MIX_FIELDS",
@@ -191,6 +193,34 @@ impl SelectedDbmdSections {
             .copied()
             .find(|fields| fields.track_index() == host_channel_index)
     }
+}
+
+/// Explicit, internal encoder defaults for the exact reconstructed marker.
+/// The hash remains the original source chunk's; no DBMD is authored.
+pub fn reconstructed_5_1_control_defaults(
+    payload: &[u8],
+    engine_tracks: u16,
+) -> Result<SelectedDbmdSections, DbmdSectionError> {
+    if payload != [0, 0, 0, 1, 0, 0] {
+        return Err(DbmdSectionError::ReconstructedMarker);
+    }
+    Ok(SelectedDbmdSections {
+        five_one_trim: Some(FiveOneSourceTrim::ManualNeutral),
+        warm_trim_mode: 0,
+        authored_source_mode_byte: 1,
+        surround_ex_mode: 0,
+        track_fields: (0..engine_tracks)
+            .map(|track_index| DbmdTrackFields {
+                track_index,
+                enum48: 0,
+                enum52: 0,
+                flag64: 0,
+                raw_flag_low2: 0,
+                raw_packed: 0,
+            })
+            .collect(),
+        payload_sha256: Sha256::digest(payload).into(),
+    })
 }
 
 /// Parses the selected DBMD payload and returns authored mode plus physical

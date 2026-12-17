@@ -5,7 +5,8 @@ pub use jocforge_domain::frontend::job_configuration::FileRenderTiming;
 use jocforge_domain::frontend::job_configuration::{
     JobConfigurationError, PrimaryControlBindingError, PrimaryMetadataChunkHashes,
     SelectedJobConfiguration, SelectedPrimaryControlBinding, SelectedPrimaryRuntimeIdentity,
-    bind_admitted_selected_input, parse_selected_job_configuration,
+    bind_admitted_selected_input, bind_reconstructed_5_1_selected_input,
+    parse_selected_job_configuration,
 };
 pub use jocforge_domain::frontend::job_configuration::{
     JobXmlIngressError, SelectedJobFileReferences, SelectedWaveDescriptor,
@@ -18,7 +19,10 @@ use jocforge_domain::frontend::{
         AdmFileStorageChannelMap, AdmFileStorageMapError, build_adm_file_storage_channel_map,
     },
     adm_object_events::AdmittedSelectedObjectEvents,
-    dbmd_sections::{DbmdSectionError, SelectedDbmdSections, parse_selected_dbmd_sections},
+    dbmd_sections::{
+        DbmdSectionError, SelectedDbmdSections, parse_selected_dbmd_sections,
+        reconstructed_5_1_control_defaults,
+    },
     normal_control_snapshot::{
         NormalControlAdmFreshZeroReceipt, NormalControlAdmInputAfterState,
         NormalControlAdmInputContinuationProposal, NormalControlAdmInputProposal,
@@ -30,7 +34,8 @@ use jocforge_domain::frontend::{
         produce_primary_metadata_control_rows,
     },
     selected_adm_graph::{
-        SelectedAdmGraph, SelectedAdmGraphError, parse_selected_adm_graph_for_pcm,
+        SelectedAdmGraph, SelectedAdmGraphError, parse_reconstructed_5_1_adm_graph,
+        parse_selected_adm_graph_for_pcm,
     },
 };
 pub use jocforge_domain::join_dsp_tasks;
@@ -362,22 +367,28 @@ impl PreparedJobInput {
                 * u64::from(graph.receipt().physical_track_count())
                 * bytes_per_sample
         };
-        let binding = bind_admitted_selected_input(
-            &self.configuration,
-            SelectedPrimaryRuntimeIdentity {
-                source_file_bytes: self.resource_identity.resource_bytes(),
-                data_bytes,
-                metadata_hashes: PrimaryMetadataChunkHashes::new(
-                    *graph.receipt().axml_sha256(),
-                    *graph.receipt().chna_sha256(),
-                    *self.dbmd.payload_sha256(),
-                ),
-                resource_sha256: self.resource_identity.input_sha256(),
-                config_sha256: self.config_sha256,
-                job_xml_sha256: self.job_xml_sha256,
-                job_xml_bytes: self.job_xml_bytes,
-            },
-        )
+        let identity = SelectedPrimaryRuntimeIdentity {
+            source_file_bytes: self.resource_identity.resource_bytes(),
+            data_bytes,
+            metadata_hashes: PrimaryMetadataChunkHashes::new(
+                *graph.receipt().axml_sha256(),
+                *graph.receipt().chna_sha256(),
+                *self.dbmd.payload_sha256(),
+            ),
+            resource_sha256: self.resource_identity.input_sha256(),
+            config_sha256: self.config_sha256,
+            job_xml_sha256: self.job_xml_sha256,
+            job_xml_bytes: self.job_xml_bytes,
+        };
+        let binding = if graph.is_reconstructed_5_1() {
+            bind_reconstructed_5_1_selected_input(
+                &self.configuration,
+                identity,
+                graph.file_channel_count(),
+            )
+        } else {
+            bind_admitted_selected_input(&self.configuration, identity)
+        }
         .map_err(PreparedJobInputError::PrimaryControlBinding)?;
         let controls = produce_primary_metadata_control_rows(&binding, graph, &self.dbmd)
             .map_err(PreparedJobInputError::PrimaryMetadataControls)?;
@@ -731,10 +742,12 @@ impl std::fmt::Display for PreparedJobInputError {
             Self::GraphAdmission(error) => write!(formatter, "ADM graph admission: {error:?}"),
             Self::GraphParse(SelectedAdmGraphError::UidBitDepthMismatch { track_index, xml_bits, wave_bits }) => write!(formatter,
                 "ADM physical track {track_index} declares XML bitDepth={xml_bits}, but WAVE PCM={wave_bits} bits. Re-export the ADM or correct the track UID bitDepth to match the stored PCM."),
+            Self::GraphParse(SelectedAdmGraphError::ReconstructedFiveOne) => formatter.write_str("reconstructed ADM requires one ordered 5.1 bed followed by object tracks"),
             Self::GraphParse(error) => write!(formatter, "ADM graph parse: {error:?}"),
             Self::ConverterStorageMap(error) => {
                 write!(formatter, "ADM converter storage map: {error:?}")
             }
+            Self::DbmdParse(DbmdSectionError::ReconstructedMarker) => formatter.write_str("reconstructed ADM requires the six-byte OpenJOC DBMD marker, not authored or partial DBMD"),
             Self::DbmdParse(error) => write!(formatter, "DBMD parse: {error:?}"),
             Self::MetadataPayloadBinding => formatter.write_str(
                 "ADM metadata payload is not a unique subslice of the selected resource",
@@ -806,6 +819,52 @@ pub fn prepare_selected_job_input(
     resource_identity: ResourceIdentity,
     metadata_payloads: SelectedAdmResourcePayloads<'_>,
 ) -> Result<PreparedJobInput, PreparedJobInputError> {
+    prepare_adm_input(
+        programme_id,
+        xml,
+        wave,
+        source_samples,
+        resource_identity,
+        metadata_payloads,
+        false,
+    )
+}
+
+/// Opt-in alternative for the verified OpenJOC reconstructed input family.
+/// The IO adapter must validate the original PCM and install the generated lanes.
+pub fn prepare_reconstructed_5_1_job_input(
+    programme_id: ProgrammeId,
+    xml: &[u8],
+    wave: SelectedWaveDescriptor,
+    source_samples: u64,
+    resource_identity: ResourceIdentity,
+    metadata_payloads: SelectedAdmResourcePayloads<'_>,
+) -> Result<PreparedJobInput, PreparedJobInputError> {
+    if wave.sample_rate_hz() != 48_000 || wave.pcm_bits() != 24 {
+        return Err(PreparedJobInputError::GraphParse(
+            SelectedAdmGraphError::ReconstructedFiveOne,
+        ));
+    }
+    prepare_adm_input(
+        programme_id,
+        xml,
+        wave,
+        source_samples,
+        resource_identity,
+        metadata_payloads,
+        true,
+    )
+}
+
+fn prepare_adm_input(
+    programme_id: ProgrammeId,
+    xml: &[u8],
+    wave: SelectedWaveDescriptor,
+    source_samples: u64,
+    resource_identity: ResourceIdentity,
+    metadata_payloads: SelectedAdmResourcePayloads<'_>,
+    reconstructed_5_1: bool,
+) -> Result<PreparedJobInput, PreparedJobInputError> {
     let axml_span = bind_resource_payload(
         *b"axml",
         metadata_payloads.axml,
@@ -821,11 +880,15 @@ pub fn prepare_selected_job_input(
         metadata_payloads.dbmd,
         metadata_payloads.dbmd_offset,
     )?;
-    let graph = parse_selected_adm_graph_for_pcm(
-        metadata_payloads.axml,
-        metadata_payloads.chna,
-        wave.pcm_bits(),
-    )
+    let graph = if reconstructed_5_1 {
+        parse_reconstructed_5_1_adm_graph(metadata_payloads.axml, metadata_payloads.chna)
+    } else {
+        parse_selected_adm_graph_for_pcm(
+            metadata_payloads.axml,
+            metadata_payloads.chna,
+            wave.pcm_bits(),
+        )
+    }
     .map_err(PreparedJobInputError::GraphParse)?;
     let logical_channels = graph.receipt().physical_track_count();
     if wave.channels() != graph.file_channel_count() {
@@ -843,22 +906,32 @@ pub fn prepare_selected_job_input(
     {
         return Err(PreparedJobInputError::MetadataPayloadBinding);
     }
-    let mut dbmd = parse_selected_dbmd_sections(metadata_payloads.dbmd)
-        .map_err(PreparedJobInputError::DbmdParse)?;
-    dbmd.project_bed_mix(graph.bed_mix_sources())
-        .map_err(PreparedJobInputError::DbmdParse)?;
+    let dbmd = if reconstructed_5_1 {
+        reconstructed_5_1_control_defaults(metadata_payloads.dbmd, logical_channels)
+            .map_err(PreparedJobInputError::DbmdParse)?
+    } else {
+        let mut dbmd = parse_selected_dbmd_sections(metadata_payloads.dbmd)
+            .map_err(PreparedJobInputError::DbmdParse)?;
+        dbmd.project_bed_mix(graph.bed_mix_sources())
+            .map_err(PreparedJobInputError::DbmdParse)?;
+        dbmd
+    };
     let admitted_sample_count = AdmSampleCount::new(configuration.source_samples())
         .map_err(PreparedJobInputError::SampleCount)?;
     let admitted_object_events = graph
         .admit_object_events(admitted_sample_count)
         .map_err(PreparedJobInputError::GraphAdmission)?;
     let job_xml_sha256: [u8; 32] = Sha256::digest(xml).into();
-    let identity_envelope = canonicalize_identity(json!({
+    let mut identity_envelope = json!({
         "schema": "selected-job-config-identity.v1",
         "job_xml_sha256": hex_lower(&job_xml_sha256),
         "selected_input_label": configuration.input_kind().selected_label(),
         "normalized_f01e": configuration.normalized_identity_value()
-    }));
+    });
+    if reconstructed_5_1 {
+        identity_envelope["adm_ingress"] = json!("reconstructed-5.1-neutral-defaults-v1");
+    }
+    let identity_envelope = canonicalize_identity(identity_envelope);
     let identity_bytes = serde_json::to_vec(&identity_envelope)
         .map_err(|_| PreparedJobInputError::IdentityEnvelope)?;
     let config_sha256: [u8; 32] = Sha256::digest(identity_bytes).into();

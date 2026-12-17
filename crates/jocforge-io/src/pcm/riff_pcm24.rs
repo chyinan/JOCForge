@@ -23,6 +23,7 @@ const SIGNED_INT32_SCALE: f32 = 1.0 / 2_147_483_648.0;
 pub enum RiffPcm24Error {
     InvalidInput,
     BedMixExceedsPcm24Range,
+    ReconstructedPlaceholderNotSilent,
     UnsupportedBw64Container,
     UnsupportedFormatTag(u16),
     UnsupportedSampleRate(u32),
@@ -40,6 +41,7 @@ impl RiffPcm24Error {
             Self::InvalidPcmFrameLayout => "INVALID_PCM_FRAME_LAYOUT",
             Self::InvalidInput => "INVALID_INPUT",
             Self::BedMixExceedsPcm24Range => "BED_MIX_EXCEEDS_PCM24_RANGE",
+            Self::ReconstructedPlaceholderNotSilent => "RECONSTRUCTED_PLACEHOLDER_NOT_SILENT",
         }
     }
 }
@@ -62,6 +64,9 @@ impl std::fmt::Display for RiffPcm24Error {
             ),
             Self::InvalidPcmFrameLayout => formatter.write_str(
                 "WAVE channels, block alignment and byte rate must agree with the PCM width",
+            ),
+            Self::ReconstructedPlaceholderNotSilent => formatter.write_str(
+                "reconstructed 5.1 bed tracks other than LFE must contain only zero PCM",
             ),
             error => formatter.write_str(error.code()),
         }
@@ -325,6 +330,7 @@ pub struct ParsedRiffPcm24<'a> {
     data_offset: u64,
     data_payload: RiffDataWindow<'a>,
     bed_mix_sources: Vec<Vec<u8>>,
+    reconstructed_5_1: bool,
     chunk_ids: Vec<String>,
     metadata_payloads: Vec<RiffMetadataPayload>,
     selected_metadata_payload: Option<Vec<u8>>,
@@ -347,6 +353,9 @@ impl ParsedRiffPcm24<'_> {
         sources: &[Vec<u8>],
         unused: &[u8],
     ) -> Result<Self, RiffPcm24Error> {
+        if self.reconstructed_5_1 {
+            return Err(RiffPcm24Error::InvalidInput);
+        }
         if !sources.is_empty() || !unused.is_empty() {
             if sources.is_empty() {
                 return Err(RiffPcm24Error::InvalidInput);
@@ -381,8 +390,35 @@ impl ParsedRiffPcm24<'_> {
         Ok(self)
     }
 
+    /// Verifies the physical non-LFE 5.1 placeholders with bounded working
+    /// size and adds four zero lanes only to decoded engine input (not the file).
+    pub fn with_reconstructed_5_1_projection(mut self) -> Result<Self, RiffPcm24Error> {
+        if self.sample_rate_hz != 48_000
+            || self.pcm_bits() != 24
+            || !(7..=252).contains(&self.channels)
+            || self.reconstructed_5_1
+            || !self.bed_mix_sources.is_empty()
+        {
+            return Err(RiffPcm24Error::InvalidInput);
+        }
+        let stride = usize::from(self.block_align);
+        let step = 1024 * stride;
+        for start in (0..self.data_payload.len()).step_by(step) {
+            let end = start.saturating_add(step).min(self.data_payload.len());
+            let bytes = self.data_payload.read(start, end)?;
+            if bytes.len() != end - start {
+                return Err(RiffPcm24Error::InvalidInput);
+            }
+            verify_reconstructed_zero_bed(&bytes, stride)?;
+        }
+        self.reconstructed_5_1 = true;
+        Ok(self)
+    }
+
     pub fn channels(&self) -> u16 {
-        if self.bed_mix_sources.is_empty() {
+        if self.reconstructed_5_1 {
+            self.channels + 4
+        } else if self.bed_mix_sources.is_empty() {
             self.channels
         } else {
             self.bed_mix_sources.len() as u16
@@ -541,7 +577,16 @@ impl ParsedRiffPcm24<'_> {
             usize::from(self.channels),
             usize::from(self.block_align),
         )?;
-        if !self.bed_mix_sources.is_empty() {
+        if self.reconstructed_5_1 {
+            if window.len() != bytes as usize {
+                return Err(RiffPcm24Error::InvalidInput);
+            }
+            verify_reconstructed_zero_bed(&window, usize::from(self.block_align))?;
+            let frames = chunk.planar_f32_bits[0].len();
+            chunk
+                .planar_f32_bits
+                .splice(6..6, (0..4).map(|_| vec![0; frames]));
+        } else if !self.bed_mix_sources.is_empty() {
             chunk.planar_f32_bits = mix_bed_channels(chunk.planar_f32_bits, &self.bed_mix_sources)?;
         }
         if file_count != capped_frames {
@@ -560,6 +605,23 @@ impl ParsedRiffPcm24<'_> {
         }
         Ok(chunk)
     }
+}
+
+fn verify_reconstructed_zero_bed(bytes: &[u8], stride: usize) -> Result<(), RiffPcm24Error> {
+    let frames = bytes.chunks_exact(stride);
+    if !frames.remainder().is_empty() {
+        return Err(RiffPcm24Error::InvalidInput);
+    }
+    for frame in frames {
+        if frame[..9]
+            .iter()
+            .chain(&frame[12..18])
+            .any(|byte| *byte != 0)
+        {
+            return Err(RiffPcm24Error::ReconstructedPlaceholderNotSilent);
+        }
+    }
+    Ok(())
 }
 
 // Functional Core: PCM24 maps exactly into binary32. Widen before addition
@@ -908,6 +970,7 @@ fn walk_riff<'a>(
         data_offset,
         data_payload,
         bed_mix_sources: Vec::new(),
+        reconstructed_5_1: false,
         chunk_ids,
         metadata_payloads,
         selected_metadata_payload,

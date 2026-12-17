@@ -21,15 +21,30 @@ pub fn synthetic_cue_with_extensible_fmt(duration_ms: usize, extensible: bool) -
 }
 
 pub fn synthetic_cue_samples_with_format(samples: usize, extensible: bool) -> Vec<u8> {
+    cue_with_bed(samples, extensible, false)
+}
+
+#[allow(dead_code)] // The shared helper is also included by the WASM tests.
+pub fn reconstructed_cue(samples: usize) -> Vec<u8> {
+    cue_with_bed(samples, false, true)
+}
+
+fn cue_with_bed(samples: usize, extensible: bool, reconstructed: bool) -> Vec<u8> {
     assert!(samples < 60 * 48_000);
+    let track_count: u16 = if reconstructed { 7 } else { 11 };
+    let align = track_count * 3;
     let units = (samples * 25 + 6) / 12;
     let duration = format!("00:00:{:02}.{:05}", units / 100_000, units % 100_000);
     let mut formats = String::new();
-    let mut chna = [11u16.to_le_bytes(); 2].concat();
+    let mut chna = [track_count.to_le_bytes(); 2].concat();
     for (kind, labels) in [
         (
             1,
-            &["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltm", "Rtm"][..],
+            if reconstructed {
+                &["L", "R", "C", "LFE", "Ls", "Rs"][..]
+            } else {
+                &["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltm", "Rtm"][..]
+            },
         ),
         (3, &["Cue"][..]),
     ] {
@@ -46,7 +61,7 @@ pub fn synthetic_cue_samples_with_format(samples: usize, extensible: bool) -> Ve
             let i = if kind == 1 {
                 u16::try_from(j + 1).unwrap()
             } else {
-                11
+                track_count
             };
             let uid = format!("ATU_{i:08X}");
             let id = format!("{kind:04X}{:04X}", 4097 + j);
@@ -106,14 +121,17 @@ pub fn synthetic_cue_samples_with_format(samples: usize, extensible: bool) -> Ve
         dbmd.push(checksum);
     }
     dbmd.push(0);
+    if reconstructed {
+        dbmd = vec![0, 0, 0, 1, 0, 0];
+    }
     let mut wav = b"RIFF\0\0\0\0WAVE".to_vec();
     let tag: u16 = if extensible { 0xfffe } else { 1 };
     let mut fmt = [
         &tag.to_le_bytes()[..],
-        &11u16.to_le_bytes(),
+        &track_count.to_le_bytes(),
         &48000u32.to_le_bytes(),
-        &(48000u32 * 33).to_le_bytes(),
-        &33u16.to_le_bytes(),
+        &(48000u32 * u32::from(align)).to_le_bytes(),
+        &align.to_le_bytes(),
         &24u16.to_le_bytes(),
     ]
     .concat();
@@ -129,9 +147,10 @@ pub fn synthetic_cue_samples_with_format(samples: usize, extensible: bool) -> Ve
     chunk(&mut wav, *b"axml", axml.as_bytes());
     chunk(&mut wav, *b"chna", &chna);
     chunk(&mut wav, *b"dbmd", &dbmd);
-    let mut pcm = vec![0; samples * 33];
-    for (i, sample) in pcm.chunks_exact_mut(33).enumerate() {
-        sample[32] = if i % 48 < 24 { 8 } else { 248 };
+    let align = usize::from(align);
+    let mut pcm = vec![0; samples * align];
+    for (i, sample) in pcm.chunks_exact_mut(align).enumerate() {
+        sample[align - 1] = if i % 48 < 24 { 8 } else { 248 };
     }
     chunk(&mut wav, *b"data", &pcm);
     let size = u32::try_from(wav.len() - 8).unwrap();

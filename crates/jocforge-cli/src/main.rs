@@ -74,6 +74,9 @@ mod command {
         /// Native flat7x Surround EX metadata: 0 unspecified, 1 not encoded (default), 2 encoded.
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=2))]
         surround_ex: Option<u8>,
+        /// Select the opt-in OpenJOC reconstructed 5.1 ingress (native default idx3 output only).
+        #[arg(long, value_parser = ["openjoc-reconstructed"], conflicts_with = "job_xml")]
+        adm_mode: Option<String>,
         /// Input ADM BWF file.
         #[arg(value_name = "INPUT.adm.wav", required_unless_present = "job_xml")]
         input: Option<PathBuf>,
@@ -149,6 +152,34 @@ mod command {
             }
             Command::EncodePcm(args) => return exit_status(args.encode()),
             Command::Encode(args) => {
+                if args.adm_mode.is_some() {
+                    if args.surround_ex.is_some()
+                        || args.joc_objects != JocObjectCount::Fifteen
+                        || args.total_rate.is_some()
+                        || args.data_rate.as_deref().is_some_and(|rate| rate != "1024")
+                        || args.joc_layout.is_some_and(|layout| {
+                            layout != JocReconstructionLayout::ExistingSelectedFivePointOne
+                        })
+                        || args.etsi_strict
+                        || args.container != "raw"
+                        || args.carriage.is_some()
+                        || args.emdf_profile.is_some()
+                        || args.block_partition.is_some()
+                        || args.dependent_count.is_some()
+                        || args.lfe_owner.is_some()
+                    {
+                        eprintln!(
+                            "--adm-mode openjoc-reconstructed currently supports only default raw idx3/1024 kbps/15-object output"
+                        );
+                        return ExitCode::from(2);
+                    }
+                    return exit_status(jocforge::encode_request::encode_reconstructed_5_1_adm(
+                        args.input.as_deref().expect("clap requires an input path"),
+                        args.output
+                            .as_deref()
+                            .expect("clap requires an output path"),
+                    ));
+                }
                 let layout = args
                     .joc_layout
                     .unwrap_or(JocReconstructionLayout::ExistingSelectedFivePointOne);

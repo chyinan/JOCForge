@@ -950,6 +950,7 @@ pub struct SelectedPrimaryControlBinding {
     input_kind: SelectedInputKind,
     source_file_name: String,
     source_file_bytes: u64,
+    source_pcm_bytes: u64,
     data_bytes: u64,
     wave: SelectedWaveDescriptor,
     source_samples: AdmSampleCount,
@@ -981,6 +982,12 @@ impl SelectedPrimaryControlBinding {
         self.source_file_bytes
     }
 
+    /// PCM data bytes in the original resource, before any generated lanes.
+    pub const fn source_pcm_bytes(&self) -> u64 {
+        self.source_pcm_bytes
+    }
+
+    /// PCM byte extent of the logical encoder input.
     pub const fn data_bytes(&self) -> u64 {
         self.data_bytes
     }
@@ -1223,6 +1230,7 @@ pub fn bind_selected_primary_control_projection(
         input_kind: SelectedInputKind::AtmosMezz,
         source_file_name,
         source_file_bytes,
+        source_pcm_bytes: data_bytes,
         data_bytes,
         wave: SelectedWaveDescriptor::new(sample_rate, channels, pcm_bits),
         source_samples,
@@ -1245,6 +1253,38 @@ pub fn bind_selected_primary_control_projection(
 pub fn bind_admitted_selected_input(
     configuration: &SelectedJobConfiguration,
     identity: SelectedPrimaryRuntimeIdentity,
+) -> Result<SelectedPrimaryControlBinding, PrimaryControlBindingError> {
+    let original = identity.data_bytes;
+    bind_admitted_pcm_extents(configuration, identity, original)
+}
+
+/// Binds the six physical bed lanes plus objects separately from the four
+/// generated silent encoder lanes. The resource identity always describes the original WAVE.
+pub fn bind_reconstructed_5_1_selected_input(
+    configuration: &SelectedJobConfiguration,
+    mut identity: SelectedPrimaryRuntimeIdentity,
+    source_channels: u16,
+) -> Result<SelectedPrimaryControlBinding, PrimaryControlBindingError> {
+    let source_pcm_bytes = identity.data_bytes;
+    let wave = configuration.wave();
+    let file_samples = configuration.render_timeline().file_samples();
+    if wave.pcm_bits() != 24
+        || source_channels < 7
+        || source_channels.checked_add(4) != Some(wave.channels())
+        || file_samples.checked_mul(u64::from(source_channels) * 3) != Some(source_pcm_bytes)
+    {
+        return Err(PrimaryControlBindingError::SourceExtent);
+    }
+    identity.data_bytes = file_samples
+        .checked_mul(u64::from(wave.channels()) * 3)
+        .ok_or(PrimaryControlBindingError::SourceExtent)?;
+    bind_admitted_pcm_extents(configuration, identity, source_pcm_bytes)
+}
+
+fn bind_admitted_pcm_extents(
+    configuration: &SelectedJobConfiguration,
+    identity: SelectedPrimaryRuntimeIdentity,
+    source_pcm_bytes: u64,
 ) -> Result<SelectedPrimaryControlBinding, PrimaryControlBindingError> {
     let selected_profile =
         resolve_selected_profile(&EncodingProfile::selected_with_rate_and_carriage(
@@ -1271,7 +1311,7 @@ pub fn bind_admitted_selected_input(
         || !wave.has_supported_pcm_width()
         || identity.source_file_bytes == 0
         || identity.data_bytes != expected_data_bytes
-        || identity.data_bytes > identity.source_file_bytes
+        || source_pcm_bytes > identity.source_file_bytes
         || identity.job_xml_bytes == 0
     {
         return Err(PrimaryControlBindingError::SourceExtent);
@@ -1281,6 +1321,7 @@ pub fn bind_admitted_selected_input(
         input_kind: configuration.input_kind(),
         source_file_name: configuration.input_reference().file_name().to_owned(),
         source_file_bytes: identity.source_file_bytes,
+        source_pcm_bytes,
         data_bytes: identity.data_bytes,
         wave,
         source_samples,

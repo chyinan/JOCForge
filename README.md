@@ -109,6 +109,26 @@ jocforge encode "$PWD/input.adm.wav" "$PWD/output.mp4" --joc-layout idx4 --conta
 
 Run `jocforge encode --help` for bitrate, substream, carriage and container controls.
 
+### Re-encode a reconstructed OpenJOC ADM
+
+For an OpenJOC reconstructed export with **48 kHz PCM24**, one ordered **5.1 bed** and
+object tracks, use the explicit opt-in:
+
+```sh
+jocforge encode "$PWD/reconstructed.adm.wav" "$PWD/output.ec3" --adm-mode openjoc-reconstructed
+```
+
+All five non-LFE bed tracks must be silent for the entire file. The encoder checks
+their PCM, keeps the original track identities and LFE, and supplies four silent
+internal bed lanes. The input must include the exact OpenJOC minimal DBMD marker;
+absent, partial or authored DBMD is not silently replaced. The encoder reports
+manual neutral 5.1 trim, internal warm trim mode 0, Surround EX source control
+0, and track flags/enums 0. These are encoder defaults, not recovered authored
+DBMD.
+It does not rewrite the input. This opt-in currently targets elementary idx3,
+1024 kbps, 15 coded objects. It is a lossy reconstruction, not a restoration of
+an authored ADM master, and does not change the normal authored input path.
+
 ### Encode a multichannel PCM mix
 
 Build the CLI from this checkout to use `encode-pcm`. This example takes a 48 kHz 7.1.4 WAVE mix and writes EC-3 with the 5.1 reconstruction profile. The input speaker layout and output JOC profile are selected independently:

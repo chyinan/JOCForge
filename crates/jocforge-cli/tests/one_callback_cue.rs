@@ -477,3 +477,117 @@ fn explicitly_unused_adm_tracks_preserve_the_bitstream() {
         assert!(encode(&spread(&cue, channels, &slots, false)).is_err());
     }
 }
+
+#[test]
+fn reconstructed_adm_keeps_physical_extent_and_validates_full_bed() {
+    use std::ops::Range;
+
+    fn find_chunk(wave: &[u8], id: [u8; 4]) -> Range<usize> {
+        let mut head = 12;
+        while head + 8 <= wave.len() {
+            let size = u32::from_le_bytes(wave[head + 4..head + 8].try_into().unwrap()) as usize;
+            let range = head + 8..head + 8 + size;
+            if wave[head..head + 4] == id {
+                return range;
+            }
+            head = range.end + size % 2;
+        }
+        panic!("missing chunk {id:?}");
+    }
+
+    fn replace_dbmd(wave: &[u8], replacement: Option<&[u8]>) -> Vec<u8> {
+        let dbmd = find_chunk(wave, *b"dbmd");
+        let mut result = wave[..dbmd.start - 8].to_vec();
+        if let Some(bytes) = replacement {
+            result.extend(b"dbmd");
+            result.extend((bytes.len() as u32).to_le_bytes());
+            result.extend(bytes);
+            if bytes.len() % 2 != 0 {
+                result.push(0);
+            }
+        }
+        result.extend(&wave[dbmd.end + dbmd.len() % 2..]);
+        let size = (result.len() - 8) as u32;
+        result[4..8].copy_from_slice(&size.to_le_bytes());
+        result
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let run = |label: &str, input: &[u8], opt_in: bool| {
+        let source = dir.path().join(format!("{label}.wav"));
+        let output = dir.path().join(format!("{label}.ec3"));
+        fs::write(&source, input).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_jocforge"));
+        command
+            .arg("encode")
+            .arg(source)
+            .arg(&output)
+            .env("JOCFORGE_CACHE_DIR", dir.path().join("cache"));
+        if opt_in {
+            command.args(["--adm-mode", "openjoc-reconstructed"]);
+        }
+        let result = command.output().unwrap();
+        let bytes = fs::read(output).ok();
+        let log = String::from_utf8_lossy(&result.stderr).into_owned();
+        (result.status.success(), bytes, log)
+    };
+
+    let original = synthetic_adm::reconstructed_cue(48_000);
+    let data = find_chunk(&original, *b"data");
+    assert_eq!(data.len(), 48_000 * 21);
+    assert!(
+        original.len() < 48_000 * 33,
+        "engine PCM is larger than the entire WAVE"
+    );
+    let (ok, output, log) = run("default-with-reconstructed", &original, false);
+    assert!(!ok && output.is_none(), "{log}");
+    let (ok, output, log) = run("explicit-reconstructed", &original, true);
+    assert!(ok, "{log}");
+    assert_eq!(output.unwrap().len(), 48_000_usize.div_ceil(1536) * 4096);
+    assert!(log.contains("7 original tracks, 11 encoder lanes"), "{log}");
+
+    for (slot, signed_lsb) in [(4, [1, 0, 0]), (5, [255, 255, 255])] {
+        let mut nonzero = original.clone();
+        let last = data.end - 21 + slot * 3;
+        nonzero[last..last + 3].copy_from_slice(&signed_lsb);
+        let (ok, output, log) = run(&format!("active-bed-{slot}"), &nonzero, true);
+        assert!(!ok && output.is_none(), "{log}");
+        assert!(log.contains("must contain only zero PCM"), "{log}");
+    }
+    let truncated = &original[..original.len() - 21];
+    let (ok, output, log) = run("physically-incomplete-file", truncated, true);
+    assert!(!ok && output.is_none(), "{log}");
+    let (ok, output, log) = run("missing-marker", &replace_dbmd(&original, None), true);
+    assert!(!ok && output.is_none(), "{log}");
+    let authored = synthetic_adm::synthetic_cue(128);
+    let authored_dbmd = &authored[find_chunk(&authored, *b"dbmd")];
+    let section9_end = 4 + 3 + 248 + 1;
+    let mut only9 = authored_dbmd[..section9_end].to_vec();
+    only9.push(0);
+    let only10 = [&authored_dbmd[..4], &authored_dbmd[section9_end..]].concat();
+    for (label, dbmd) in [
+        ("authored-marker", authored_dbmd),
+        ("only-section-9", only9.as_slice()),
+        ("only-section-10", only10.as_slice()),
+        ("changed-marker", &[0, 0, 0, 1, 0, 1]),
+    ] {
+        let wave = replace_dbmd(&original, Some(dbmd));
+        let (ok, output, log) = run(label, &wave, true);
+        assert!(!ok && output.is_none(), "{log}");
+        assert!(
+            log.contains("requires the six-byte OpenJOC DBMD marker"),
+            "{log}"
+        );
+    }
+    let existing = dir.path().join("existing.ec3");
+    fs::write(&existing, b"do not replace").unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_jocforge"))
+        .arg("encode")
+        .arg(dir.path().join("explicit-reconstructed.wav"))
+        .arg(&existing)
+        .args(["--adm-mode", "openjoc-reconstructed"])
+        .output()
+        .unwrap();
+    assert!(!status.status.success());
+    assert_eq!(fs::read(existing).unwrap(), b"do not replace");
+}

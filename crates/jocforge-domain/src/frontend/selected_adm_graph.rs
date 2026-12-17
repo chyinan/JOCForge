@@ -119,6 +119,7 @@ impl ObjectSamplerOwnerBinding {
 pub struct SelectedPhysicalTrack {
     physical_host: PhysicalHostIndex,
     track_index: ChnaTrackIndex,
+    source_track_index: Option<ChnaTrackIndex>,
     uid: String,
     track_format: String,
     stream_format: String,
@@ -138,6 +139,11 @@ impl SelectedPhysicalTrack {
 
     pub const fn track_index(&self) -> ChnaTrackIndex {
         self.track_index
+    }
+
+    /// Original one-based CHNA index; absent for generated silent engine lanes.
+    pub const fn source_track_index(&self) -> Option<ChnaTrackIndex> {
+        self.source_track_index
     }
 
     pub fn uid(&self) -> &str {
@@ -258,6 +264,7 @@ pub struct SelectedAdmGraph {
     unused_file_channels: Vec<u8>,
     bed_mix_sources: Vec<Vec<u8>>,
     bed_mix_duration: Option<u64>,
+    reconstructed_5_1: bool,
     regular_source_bindings: Vec<RegularSourceBinding>,
     uid_to_track_index: BTreeMap<String, ChnaTrackIndex>,
     receipt: SelectedAdmGraphReceipt,
@@ -283,6 +290,10 @@ impl SelectedAdmGraph {
     /// File PCM inputs for each rendered channel. Empty for an identity projection.
     pub fn bed_mix_sources(&self) -> &[Vec<u8>] {
         &self.bed_mix_sources
+    }
+
+    pub const fn is_reconstructed_5_1(&self) -> bool {
+        self.reconstructed_5_1
     }
 
     pub fn tracks(&self) -> &[SelectedPhysicalTrack] {
@@ -337,10 +348,13 @@ impl SelectedAdmGraph {
             source_samples.value(),
             crate::timeline::RenderTimeline::file_samples,
         );
-        if self
-            .bed_mix_duration
-            .is_some_and(|duration| duration < file_samples)
-        {
+        if self.bed_mix_duration.is_some_and(|duration| {
+            if self.reconstructed_5_1 {
+                duration != file_samples
+            } else {
+                duration < file_samples
+            }
+        }) {
             return Err(SelectedAdmGraphError::BedMixTiming);
         }
         admit_selected_object_events(&self.object_events, source_samples, self.render_timeline)
@@ -432,6 +446,24 @@ pub fn parse_selected_adm_graph_for_pcm(
     axml: &[u8],
     chna: &[u8],
     pcm_bits: u16,
+) -> Result<SelectedAdmGraph, SelectedAdmGraphError> {
+    parse_adm_graph(axml, chna, pcm_bits, false)
+}
+
+/// Validates the fixed six-track layout emitted by reconstructed ADM export.
+/// The byte reader must also verify the five non-LFE placeholders are silent.
+pub fn parse_reconstructed_5_1_adm_graph(
+    axml: &[u8],
+    chna: &[u8],
+) -> Result<SelectedAdmGraph, SelectedAdmGraphError> {
+    parse_adm_graph(axml, chna, 24, true)
+}
+
+fn parse_adm_graph(
+    axml: &[u8],
+    chna: &[u8],
+    pcm_bits: u16,
+    reconstructed_5_1: bool,
 ) -> Result<SelectedAdmGraph, SelectedAdmGraphError> {
     if contains_forbidden_xml_declaration(axml) {
         return Err(SelectedAdmGraphError::ForbiddenXmlDeclaration);
@@ -582,6 +614,7 @@ pub fn parse_selected_adm_graph_for_pcm(
         rows.push(SelectedPhysicalTrack {
             physical_host: PhysicalHostIndex(physical_host),
             track_index: record.track_index,
+            source_track_index: Some(record.track_index),
             uid: record.uid.clone(),
             track_format: record.track_format.clone(),
             stream_format: stream_id,
@@ -614,6 +647,9 @@ pub fn parse_selected_adm_graph_for_pcm(
             bed_groups.entry(&row.object_id).or_default().push(row);
         }
     }
+    if reconstructed_5_1 && (bed_groups.len() != 1 || !unused_file_channels.is_empty()) {
+        return Err(SelectedAdmGraphError::ReconstructedFiveOne);
+    }
     let mut bed_mix_sources = Vec::new();
     let mut bed_mix_duration = None;
     if bed_groups.len() > 1 {
@@ -635,19 +671,13 @@ pub fn parse_selected_adm_graph_for_pcm(
             {
                 return Err(SelectedAdmGraphError::BedMixTiming);
             }
-            let has_gain = |node: Node<'_, '_>| {
-                node.descendants().any(|child| {
-                    child.is_element()
-                        && (child.tag_name().name() == "gain" || child.attribute("gain").is_some())
-                })
-            };
             let pack_id = first_child_text(object, "audioPackFormatIDRef", namespace)?;
             let pack = lookup(&pack_format_nodes, &pack_id)?;
             let channels = direct_child_texts(pack, "audioChannelFormatIDRef", namespace);
             if group.len() != SELECTED_BED_COUNT || channels.len() != SELECTED_BED_COUNT {
                 return Err(SelectedAdmGraphError::BedDomain);
             }
-            if has_gain(object) || has_gain(pack) {
+            if has_bed_gain(object) || has_bed_gain(pack) {
                 return Err(SelectedAdmGraphError::BedMixGain);
             }
             let mut seen = [false; SELECTED_BED_COUNT];
@@ -657,7 +687,7 @@ pub fn parse_selected_adm_graph_for_pcm(
                 };
                 let channel = lookup(&channel_format_nodes, &row.channel_format)?;
                 let block = single_direct_block(channel, namespace)?;
-                if has_gain(channel) {
+                if has_bed_gain(channel) {
                     return Err(SelectedAdmGraphError::BedMixGain);
                 }
                 if block
@@ -743,6 +773,9 @@ pub fn parse_selected_adm_graph_for_pcm(
             row.track_index = ChnaTrackIndex(host as u16 + 1);
         }
     }
+    if reconstructed_5_1 {
+        pad_reconstructed_bed(&mut rows, &mut object_events)?;
+    }
     let bed_rows = rows
         .iter()
         .filter_map(|row| match row.kind {
@@ -774,7 +807,54 @@ pub fn parse_selected_adm_graph_for_pcm(
         return Err(SelectedAdmGraphError::BedDomain);
     }
     let master_pack = lookup(&pack_format_nodes, &master_pack_id)?;
-    let pack_channel_ids = direct_child_texts(master_pack, "audioChannelFormatIDRef", namespace);
+    let mut pack_channel_ids =
+        direct_child_texts(master_pack, "audioChannelFormatIDRef", namespace);
+    if reconstructed_5_1 {
+        if !pack_channel_ids.iter().map(String::as_str).eq(bed_rows[..6]
+            .iter()
+            .map(|(row, _, _)| row.channel_format.as_str()))
+        {
+            return Err(SelectedAdmGraphError::ReconstructedFiveOne);
+        }
+        let time = |value: &str| {
+            timestamp_to_sample_index(value, 48_000)
+                .map(crate::timeline::AdmSampleIndex::value)
+                .map_err(SelectedAdmGraphError::ObjectEvent)
+        };
+        let bed_duration = time(&required_attribute(master_object, "duration")?)?;
+        if bed_duration == 0 || time(master_object.attribute("start").unwrap_or("00:00:00"))? != 0 {
+            return Err(SelectedAdmGraphError::BedMixTiming);
+        }
+        if has_bed_gain(master_object) || has_bed_gain(master_pack) {
+            return Err(SelectedAdmGraphError::BedMixGain);
+        }
+        for id in &pack_channel_ids {
+            let channel = lookup(&channel_format_nodes, id)?;
+            let block = single_direct_block(channel, namespace)?;
+            if has_bed_gain(channel) {
+                return Err(SelectedAdmGraphError::BedMixGain);
+            }
+            if block
+                .attribute("rtime")
+                .map(time)
+                .transpose()?
+                .is_some_and(|t| t != 0)
+                || block
+                    .attribute("duration")
+                    .map(time)
+                    .transpose()?
+                    .is_some_and(|t| t != bed_duration)
+            {
+                return Err(SelectedAdmGraphError::BedMixTiming);
+            }
+        }
+        bed_mix_duration = Some(bed_duration);
+        pack_channel_ids.extend(
+            bed_rows[6..]
+                .iter()
+                .map(|(row, _, _)| row.channel_format.clone()),
+        );
+    }
     if pack_channel_ids.len() != SELECTED_BED_COUNT {
         return Err(SelectedAdmGraphError::BedPackDomain);
     }
@@ -822,9 +902,15 @@ pub fn parse_selected_adm_graph_for_pcm(
 
     let uid_to_track_index = rows
         .iter()
-        .map(|row| (row.uid.clone(), row.track_index))
+        .filter_map(|row| {
+            if reconstructed_5_1 {
+                row.source_track_index.map(|index| (row.uid.clone(), index))
+            } else {
+                Some((row.uid.clone(), row.track_index))
+            }
+        })
         .collect::<BTreeMap<_, _>>();
-    if uid_to_track_index.len() != rows.len() {
+    if uid_to_track_index.len() != rows.len() - if reconstructed_5_1 { 4 } else { 0 } {
         return Err(SelectedAdmGraphError::DuplicateUid);
     }
     let object_sampler_owner_bindings = build_object_sampler_owner_bindings(&object_rows)?;
@@ -857,10 +943,80 @@ pub fn parse_selected_adm_graph_for_pcm(
         unused_file_channels,
         bed_mix_sources,
         bed_mix_duration,
+        reconstructed_5_1,
         regular_source_bindings,
         uid_to_track_index,
         receipt,
     })
+}
+
+fn has_bed_gain(node: Node<'_, '_>) -> bool {
+    node.descendants().any(|child| {
+        child.is_element()
+            && (child.tag_name().name() == "gain" || child.attribute("gain").is_some())
+    })
+}
+
+// Engine hosts stay contiguous, but generated lanes carry no CHNA identity.
+fn pad_reconstructed_bed(
+    tracks: &mut Vec<SelectedPhysicalTrack>,
+    object_events: &mut [Vec<RawAdmObjectEvent>],
+) -> Result<(), SelectedAdmGraphError> {
+    if !(7..=252).contains(&tracks.len())
+        || !tracks[..6].iter().enumerate().all(|(host, row)| {
+            matches!(row.kind, SelectedTrackKind::DirectSpeakersBed { bed_id, .. }
+                if usize::from(bed_id) == host)
+        })
+        || !tracks[6..]
+            .iter()
+            .all(|row| matches!(row.kind, SelectedTrackKind::Object { .. }))
+    {
+        return Err(SelectedAdmGraphError::ReconstructedFiveOne);
+    }
+    let master_id = tracks[0].object_id.clone();
+    let pack_format = tracks[0].pack_format.clone();
+    let semantic_key = parse_selected_object_semantic_key(&master_id)?;
+    for (events, track) in object_events.iter_mut().zip(&tracks[6..]) {
+        for event in events {
+            event.physical_host = track.physical_host.value() + 4;
+        }
+    }
+    let objects = tracks.split_off(6);
+    for (bed_id, role) in [
+        (6, "rear_left"),
+        (7, "rear_right"),
+        (8, "top_side_left"),
+        (9, "top_side_right"),
+    ] {
+        let internal_id = format!("jocforge:generated-silence:{bed_id}");
+        let bed_input_id = semantic_key + u32::from(bed_id);
+        tracks.push(SelectedPhysicalTrack {
+            physical_host: PhysicalHostIndex(bed_id),
+            track_index: ChnaTrackIndex(u16::from(bed_id) + 1),
+            source_track_index: None,
+            uid: internal_id.clone(),
+            track_format: String::new(),
+            stream_format: String::new(),
+            channel_format: internal_id,
+            pack_format: pack_format.clone(),
+            object_id: master_id.clone(),
+            descriptor_semantic_key: bed_input_id,
+            kind: SelectedTrackKind::DirectSpeakersBed {
+                bed_id,
+                bed_pack_ordinal: bed_id,
+                bed_input_id,
+                role,
+            },
+            block_count: 1,
+            chna_reserved: 0,
+        });
+    }
+    for mut object in objects {
+        object.physical_host.0 += 4;
+        object.track_index.0 += 4;
+        tracks.push(object);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -890,6 +1046,7 @@ pub enum SelectedAdmGraphError {
         wave_bits: u16,
     },
     BedLabel,
+    ReconstructedFiveOne,
     LfeHost,
     SourceBindingDomain,
     ObjectEvent(SelectedAdmObjectEventError),
@@ -922,6 +1079,7 @@ impl SelectedAdmGraphError {
             Self::UidBitDepthMismatch { .. } => "ADM_UID_BIT_DEPTH_MISMATCH",
             Self::BedMixGain => "ADM_BED_MIX_EXPLICIT_GAIN",
             Self::BedLabel => "ADM_BED_LABEL",
+            Self::ReconstructedFiveOne => "ADM_RECONSTRUCTED_5_1_DOMAIN",
             Self::LfeHost => "ADM_LFE_HOST",
             Self::SourceBindingDomain => "ADM_SOURCE_BINDING",
             Self::ObjectEvent(error) => error.code(),
@@ -1424,6 +1582,7 @@ mod object_sampler_owner_binding_tests {
                 let channel_format = row["channel_format_id"].as_str().unwrap().to_owned();
                 let object_id = row["audio_objects"][0]["id"].as_str().unwrap().to_owned();
                 SelectedPhysicalTrack {
+                    source_track_index: Some(ChnaTrackIndex::new(u16::from(host) + 1)),
                     physical_host: PhysicalHostIndex(host),
                     track_index: ChnaTrackIndex(u16::from(host) + 1),
                     uid: track_uid,
