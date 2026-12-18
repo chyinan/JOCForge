@@ -12,6 +12,10 @@ tags:
 
 # 实现 Agent 状态
 
+The Silero mentions below describe historical candidates. The active file
+encoder uses the repository-owned physical-channel classifier; the unused
+Silero source and weights are no longer distributed in this tree.
+
 ## 2026-11-27 — Physical-channel dialogue classification
 
 The regular file encoder classifies each physical front channel from 48 kHz render samples. A causal 16 kHz signal provides seven acoustic features at 2.048 seconds and every 0.512 seconds thereafter. The classifier averages two independently trained sparse heads, calibrates one common bias on synthetic scenes, and uses the sign of the last four single-window scores per channel. K- and A-weighted integration use the physical level of the selected channels. The measurement-cache revision is `adm-loudness-physical-speech-averaged-b679c342`.
