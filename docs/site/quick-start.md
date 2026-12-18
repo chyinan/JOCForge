@@ -122,7 +122,7 @@ jocforge encode-pcm input.wav output.ec3 --channel-layout 9.1.6 --joc-layout idx
 |---|---|
 | idx0, idx3 | Independent E-AC-3. Carrier rates are 384, 448, 576, 640, 768 and 1024 kbps. |
 | idx2, idx4 | One independent and one dependent substream per AU. Total rates are 1024, 1088, 1216, 1280, 1408 and 1664 kbps. |
-| idx1 (flat7x) | Experimental paired output. A file destination must end in `.candidate.ec3` inside a fresh, empty directory. For a stream, additionally opt in with `--experimental-flat7x` or Rust's `new_experimental_flat7x`. The C entry uses standard admission. |
+| idx1 (flat7x) | Flat 7.1 paired output. A file destination must end in `.candidate.ec3` inside a fresh, empty directory. For a stream, additionally opt in with `--experimental-flat7x` or Rust's `new_experimental_flat7x`. The C entry uses standard admission. |
 
 Two-pass files default to 15 coded objects. To try a reduced budget, use `--joc-objects 8` or `12`. Each non-LFE input speaker needs an object slot. For example, 7.1.4 needs at least 12 coded objects, and 9.1.6 needs 15. One-pass encoding uses 15.
 

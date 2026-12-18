@@ -94,7 +94,7 @@ The defaults are 5.1, 1024 kbps and 15 coded objects. `encode` takes absolute pa
 jocforge encode "$PWD/input.adm.wav" "$PWD/output.ec3"
 ```
 
-Flat 7.1 defaults to 1664 kbps and writes an experimental candidate into a fresh empty directory:
+Flat 7.1 defaults to 1664 kbps and writes a candidate into a fresh empty directory:
 
 ```sh
 mkdir flat7x
@@ -134,7 +134,9 @@ The streaming APIs report access-unit timestamps and presentation trims for play
 
 ## Status
 
-Native 5.1 JOC is the most validated path. Flat 7.1 and the reduced 8/12-object modes are experimental. Playback compatibility depends on the decoder; the documentation records the tested paths, including a known silent-playback case on the iOS system decoder.
+Native 5.1 JOC is the most validated path. The reduced 8/12-object modes remain experimental. Playback compatibility depends on the decoder.
+
+**iOS system decoder (5.1 E-AC-3 JOC):** In testing, the native iOS decoder played the open-source JOCForge output silently. This is an HMAC (keyed authentication) check in the iOS playback path: the open-source encoder does not include the signing key, so it does not produce the authentication data that the tested decoder expects. This is an iOS-specific playback limitation, not an indication that the stream is malformed or incompatible with other decoders. See [Layouts and objects](docs/site/layouts.md) for the tested playback paths.
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
 

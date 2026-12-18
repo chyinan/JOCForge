@@ -54,6 +54,6 @@ JOCForge 的 5.1 输出在实测的 iOS 系统解码器上为静音，原因是�
 
 在实测的 Dolby DRP 中，缺少 HMAC 验证信息的 Flat 7.1 E‑AC‑3 JOC 不会被识别为 Dolby Atmos，而是回退为普通 E‑AC‑3 播放；这与上述 iOS 5.1 静音现象不同。
 
-Flat 7.1 仍是实验档。4 分 29 秒的《Love Song》以 1664 kbps 编码后得到 8,417 个访问单元。OpenJOC 0.20.2 在兼容模式下接纳了全部访问单元，并完成 7.1 渲染。另一项实测用的是一首 48 kHz 达芬奇 ADM 母版，节目里有动态对象。六档 Flat 7.1 都完成了整曲编码、FFmpeg 解码和 OpenJOC 7.1 渲染。部署兼容检查通过。严格 ETSI 检查仍报告载荷 11 和载荷 14 的 `codecdatae` 标志差异。
+Flat 7.1 已完成多轮验证。4 分 29 秒的《Love Song》以 1664 kbps 编码后得到 8,417 个访问单元。OpenJOC 0.20.2 在兼容模式下接纳了全部访问单元，并完成 7.1 渲染。另一项实测用的是一首 48 kHz 达芬奇 ADM 母版，节目里有动态对象。六档 Flat 7.1 都完成了整曲编码、FFmpeg 解码和 OpenJOC 7.1 渲染。部署兼容检查通过。严格 ETSI 检查仍报告载荷 11 和载荷 14 的 `codecdatae` 标志差异。
 
 封装后的播放结果见[输出封装](containers.md)。

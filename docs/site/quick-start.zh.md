@@ -122,7 +122,7 @@ jocforge encode-pcm input.wav output.ec3 --channel-layout 9.1.6 --joc-layout idx
 |---|---|
 | idx0、idx3 | 独立 E-AC-3 子流。码率为 384、448、576、640、768、1024 kbps。 |
 | idx2、idx4 | 每个访问单元含一个独立子流和一个依赖子流。总码率为 1024、1088、1216、1280、1408、1664 kbps。 |
-| idx1（flat7x）| 实验性成对子流。文件名须以 `.candidate.ec3` 结尾，并位于新建的空目录。实时流还须指定 `--experimental-flat7x`，或在 Rust 中调用 `new_experimental_flat7x`。C 入口使用常规准入规则。 |
+| idx1（flat7x）| Flat 7.1 成对子流。文件名须以 `.candidate.ec3` 结尾，并位于新建的空目录。实时流还须指定 `--experimental-flat7x`，或在 Rust 中调用 `new_experimental_flat7x`。C 入口使用常规准入规则。 |
 
 离线双遍文件默认采用 15 个编码对象，也可用 `--joc-objects 8` 或 `12` 选择较少的对象数。每个非 LFE 输入声道都需要一个对象位置。例如，7.1.4 至少需要 12 个编码对象，9.1.6 需要 15 个。单遍编码使用 15 个。
 
