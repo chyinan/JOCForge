@@ -54,6 +54,6 @@ JOCForge 5.1 output is silent on the tested iOS system decoder because the HMAC 
 
 In the tested Dolby DRP setup, Flat 7.1 E-AC-3 JOC without HMAC authentication falls back to standard E-AC-3 playback and is not recognized as Dolby Atmos. This is distinct from the silent output observed with 5.1 on iOS.
 
-Flat 7.1 is experimental. A 4:29 encode of *Love Song* at 1664 kbps produced 8,417 access units. OpenJOC 0.20.2 accepted every unit in compatibility mode and rendered 7.1. The same six Flat 7.1 rates were also encoded from one 48 kHz DaVinci ADM master with moving objects, decoded with FFmpeg and rendered to 7.1 in OpenJOC. The deployed-compatibility check passed. The strict ETSI check still reports a `codecdatae` difference on payloads 11 and 14.
+Flat 7.1 has been tested across all six supported bitrates. A 4:29 encode of *Love Song* at 1664 kbps produced 8,417 access units. OpenJOC 0.20.2 accepted every unit in compatibility mode and rendered 7.1. The same six Flat 7.1 rates were also encoded from one 48 kHz DaVinci ADM master with moving objects, decoded with FFmpeg and rendered to 7.1 in OpenJOC. The deployed-compatibility check passed. The strict ETSI check still reports a `codecdatae` difference on payloads 11 and 14.
 
 Player checks for the remuxed files are on [Output containers](containers.md).
