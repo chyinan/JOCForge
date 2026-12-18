@@ -34,7 +34,7 @@ mod command {
  ╚════╝  ╚═════╝  ╚═════╝╚═╝      ╚═════╝ ╚═╝  ╚═════╝ ╚══════╝";
 
     const ANSI_RESET: &str = "\x1b[0m";
-    const ROOT_DESCRIPTION: &str = "Encode ADM BWF or fixed-layout PCM to E-AC-3 JOC";
+    const ROOT_DESCRIPTION: &str = "The open, independent E-AC-3 JOC encoder.";
     const ROOT_LOGO_GRADIENT: [(u8, u8, u8); 4] = [
         (0x77, 0xd6, 0x5a),
         (0x20, 0xd6, 0xb5),

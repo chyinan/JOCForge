@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "ADM BWF to E-AC-3 JOC encoder"
+description = "The open, independent E-AC-3 JOC encoder."
 readme = "../../README.md"
 exclude = ["tests/*.rs"]
 
