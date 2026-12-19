@@ -477,3 +477,66 @@ fn explicitly_unused_adm_tracks_preserve_the_bitstream() {
         assert!(encode(&spread(&cue, channels, &slots, false)).is_err());
     }
 }
+
+#[test]
+fn compact_beds_match_explicit_silent_channels() {
+    let full = ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltm", "Rtm"];
+    for bed in [
+        &["C"][..],
+        &full[..2],
+        &["L", "R", "C", "Ls", "Rs"],
+        &full[..6],
+        &full[..8],
+        &["Rtm", "Ls", "L", "C", "LFE", "Rs", "Ltm", "R"],
+    ] {
+        let encode =
+            |labels: &[&str]| encode_bed_cue(synthetic_adm::cue_with_bed(3072, false, labels, bed));
+        let compact = encode(bed);
+        assert_eq!(compact.len(), 3072);
+        assert!(compact == encode(&full), "{bed:?}");
+    }
+}
+
+fn encode_bed_cue(wave: Vec<u8>) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cue.wav");
+    let output = dir.path().join("cue.ec3");
+    fs::write(&input, wave).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_jocforge"))
+        .arg("encode")
+        .arg(input)
+        .arg(&output)
+        .args(["--data-rate", "384"])
+        .env("JOCFORGE_CACHE_DIR", dir.path().join("cache"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::read(output).unwrap()
+}
+
+#[test]
+fn extended_beds_match_explicit_fixed_objects() {
+    let full = ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltm", "Rtm"];
+    let fixed = [
+        ("Lw", [0, 5285, 0]),
+        ("Rw", [32767, 5285, 0]),
+        ("Ltf", [0, 0, 32767]),
+        ("Rtf", [32767, 0, 32767]),
+        ("Ltr", [0, 32767, 32767]),
+        ("Rtr", [32767, 32767, 32767]),
+    ];
+    for (base, extra) in [(&full[..8], &fixed[2..]), (&full[..], &fixed[..])] {
+        let mut bed = base.to_vec();
+        bed.extend(extra.iter().rev().map(|(name, _)| *name));
+        let actual = encode_bed_cue(synthetic_adm::cue_with_bed(3072, false, &bed, &bed));
+        let reference = encode_bed_cue(synthetic_adm::cue_with_fixed_objects(
+            3072, false, &full, &bed, extra,
+        ));
+        assert_eq!(actual.len(), 3072);
+        assert!(actual == reference, "{bed:?}");
+    }
+}

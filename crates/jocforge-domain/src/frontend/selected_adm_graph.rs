@@ -13,10 +13,12 @@ use crate::frontend::adm_object_events::{
 use crate::frontend::bed_channel_join::{
     BedChannelJoinError, PhysicalBedTrack, SelectedBedChannelJoin, join_selected_bed_channels,
 };
+use crate::frontend::channel_scene::SpeakerRole;
 use crate::frontend::dbmd_sections::SelectedDbmdSections;
 use crate::frontend::object_control::{
     ObjectControlError, SelectedObjectControlSet, build_selected_object_control_set,
 };
+use crate::spatial::selected_p15_geometry::generate_selected_p15_geometry;
 use crate::timeline::{AdmSampleCount, CodecSourceIndex};
 
 const CHNA_HEADER_BYTES: usize = 4;
@@ -26,6 +28,15 @@ const CHNA_UID_BYTES: usize = 12;
 const CHNA_TRACK_FORMAT_BYTES: usize = 14;
 const CHNA_PACK_FORMAT_BYTES: usize = 11;
 const SELECTED_BED_COUNT: usize = 10;
+const EXTRA_SPEAKERS: [SpeakerRole; 6] = [
+    SpeakerRole::WideLeft,
+    SpeakerRole::WideRight,
+    SpeakerRole::TopFrontLeft,
+    SpeakerRole::TopFrontRight,
+    SpeakerRole::TopBackLeft,
+    SpeakerRole::TopBackRight,
+];
+const SPEAKER_COUNT: usize = SELECTED_BED_COUNT + EXTRA_SPEAKERS.len();
 const VIRTUAL_PREFIX_SOURCE_COUNT: u64 = 11;
 
 /// One-based CHNA track index, distinct from its zero-based physical host.
@@ -280,7 +291,8 @@ impl SelectedAdmGraph {
         &self.unused_file_channels
     }
 
-    /// File PCM inputs for each rendered channel. Empty for an identity projection.
+    /// File PCM inputs for each rendered channel. An empty outer list means identity.
+    /// An empty inner list represents a silent bed speaker.
     pub fn bed_mix_sources(&self) -> &[Vec<u8>] {
         &self.bed_mix_sources
     }
@@ -616,8 +628,15 @@ pub fn parse_selected_adm_graph_for_pcm(
     }
     let mut bed_mix_sources = Vec::new();
     let mut bed_mix_duration = None;
-    if bed_groups.len() > 1 {
-        let mut roles = vec![Vec::new(); SELECTED_BED_COUNT];
+    let expand_bed = bed_groups
+        .values()
+        .any(|group| group.len() != SELECTED_BED_COUNT || group.iter().any(|row|
+        matches!(row.kind, SelectedTrackKind::DirectSpeakersBed {bed_id,..} if usize::from(bed_id)>=SELECTED_BED_COUNT)));
+    if expand_bed || bed_groups.len() > 1 {
+        if SELECTED_BED_COUNT + object_events.len() > usize::from(u8::MAX) + 1 {
+            return Err(SelectedAdmGraphError::SelectedTrackDomain);
+        }
+        let mut roles = vec![Vec::new(); SPEAKER_COUNT];
         for (owner, group) in &bed_groups {
             let object = single_object_by_id(&document, namespace, owner)?;
             let time = |value: &str| {
@@ -644,13 +663,13 @@ pub fn parse_selected_adm_graph_for_pcm(
             let pack_id = first_child_text(object, "audioPackFormatIDRef", namespace)?;
             let pack = lookup(&pack_format_nodes, &pack_id)?;
             let channels = direct_child_texts(pack, "audioChannelFormatIDRef", namespace);
-            if group.len() != SELECTED_BED_COUNT || channels.len() != SELECTED_BED_COUNT {
+            if group.len() > SPEAKER_COUNT || channels.len() != group.len() {
                 return Err(SelectedAdmGraphError::BedDomain);
             }
             if has_gain(object) || has_gain(pack) {
                 return Err(SelectedAdmGraphError::BedMixGain);
             }
-            let mut seen = [false; SELECTED_BED_COUNT];
+            let mut seen = [false; SPEAKER_COUNT];
             for row in group {
                 let SelectedTrackKind::DirectSpeakersBed { bed_id, .. } = row.kind else {
                     unreachable!()
@@ -682,32 +701,60 @@ pub fn parse_selected_adm_graph_for_pcm(
                 roles[usize::from(bed_id)].push(row.physical_host.value());
             }
         }
-        // Select one complete bed, then append every object in physical order.
+        // A compact pack has already been checked against its own physical tracks.
+        // Build the encoder bed in speaker order, retaining real source identities.
         let primary = bed_groups
             .values()
             .min_by_key(|group| group[0].physical_host.value())
             .ok_or(SelectedAdmGraphError::BedDomain)?;
+        let base = parse_selected_object_semantic_key(&primary[0].object_id)?;
         let mut selected = Vec::with_capacity(SELECTED_BED_COUNT + object_events.len());
-        for (ordinal, row) in primary.iter().enumerate() {
-            let mut row = (*row).clone();
-            let SelectedTrackKind::DirectSpeakersBed {
-                bed_id,
-                ref mut bed_pack_ordinal,
-                ref mut bed_input_id,
-                ..
-            } = row.kind
-            else {
-                unreachable!()
+        for ordinal in 0..SELECTED_BED_COUNT {
+            let bed_id = if expand_bed {
+                ordinal as u8
+            } else {
+                let SelectedTrackKind::DirectSpeakersBed { bed_id, .. } = primary[ordinal].kind
+                else {
+                    unreachable!()
+                };
+                bed_id
             };
-            *bed_pack_ordinal = ordinal as u8;
-            *bed_input_id = parse_selected_object_semantic_key(&row.object_id)? + ordinal as u32;
-            row.descriptor_semantic_key = *bed_input_id;
-            let mut sources = roles[usize::from(bed_id)].clone();
-            let representative = sources
-                .iter()
-                .position(|host| *host == row.physical_host.value())
+            let mut sources = std::mem::take(&mut roles[usize::from(bed_id)]);
+            let mut row = if let Some(&first) = sources.first() {
+                let representative = if expand_bed {
+                    first
+                } else {
+                    primary[ordinal].physical_host.value()
+                };
+                let index = sources
+                    .iter()
+                    .position(|&host| host == representative)
+                    .ok_or(SelectedAdmGraphError::BedDomain)?;
+                sources.swap(0, index);
+                rows.iter()
+                    .find(|row| row.physical_host.value() == representative)
+                    .ok_or(SelectedAdmGraphError::BedDomain)?
+                    .clone()
+            } else {
+                let mut silent = primary[0].clone();
+                silent.uid = format!("silent_bed_{bed_id}");
+                silent.track_format.clear();
+                silent.stream_format.clear();
+                silent.channel_format = format!("silent_{bed_id}");
+                silent.block_count = 0;
+                silent.chna_reserved = 0;
+                silent
+            };
+            let bed_input_id = base
+                .checked_add(ordinal as u32)
                 .ok_or(SelectedAdmGraphError::BedDomain)?;
-            sources.swap(0, representative);
+            row.kind = SelectedTrackKind::DirectSpeakersBed {
+                bed_id,
+                bed_pack_ordinal: ordinal as u8,
+                bed_input_id,
+                role: BED_ROLES[usize::from(bed_id)],
+            };
+            row.descriptor_semantic_key = bed_input_id;
             bed_mix_sources.push(sources);
             selected.push(row);
         }
@@ -721,6 +768,48 @@ pub fn parse_selected_adm_graph_for_pcm(
             }
             bed_mix_sources.push(vec![row.physical_host.value()]);
             selected.push(row.clone());
+        }
+        // Additional DirectSpeakers share the fixed PCM scene geometry. Keep the
+        // original TrackUID and DBMD source for each projected object.
+        let extras = &roles[SELECTED_BED_COUNT..];
+        if extras.iter().any(|inputs| !inputs.is_empty()) {
+            let geometry = generate_selected_p15_geometry(0x159b, true)
+                .map_err(|_| SelectedAdmGraphError::BedDomain)?;
+            let mut key = base + SELECTED_BED_COUNT as u32;
+            for (speaker, inputs) in EXTRA_SPEAKERS.iter().zip(extras) {
+                let Some(&first) = inputs.first() else {
+                    continue;
+                };
+                let mut row = rows
+                    .iter()
+                    .find(|row| row.physical_host.value() == first)
+                    .ok_or(SelectedAdmGraphError::BedDomain)?
+                    .clone();
+                let owner = single_object_by_id(&document, namespace, &row.object_id)?;
+                let duration = required_attribute(owner, "duration")?;
+                while selected
+                    .iter()
+                    .any(|track| track.descriptor_semantic_key == key)
+                {
+                    key += 1;
+                }
+                let host = u8::try_from(selected.len())
+                    .map_err(|_| SelectedAdmGraphError::SelectedTrackDomain)?;
+                let slot = speaker
+                    .target_slot()
+                    .ok_or(SelectedAdmGraphError::BedDomain)?;
+                row.kind = SelectedTrackKind::Object { semantic_key: key };
+                row.descriptor_semantic_key = key;
+                object_events.push(vec![RawAdmObjectEvent::fixed_speaker(
+                    host,
+                    row.uid.clone(),
+                    row.object_id.clone(),
+                    duration,
+                    geometry.points()[slot].q15_xyz(),
+                )]);
+                bed_mix_sources.push(inputs.clone());
+                selected.push(row);
+            }
         }
         rows = selected;
     } else if !unused_file_channels.is_empty() {
@@ -758,23 +847,30 @@ pub fn parse_selected_adm_graph_for_pcm(
         return Err(SelectedAdmGraphError::SelectedTrackDomain);
     }
 
-    let master_object_id = bed_rows[0].0.object_id.as_str();
-    if bed_rows
-        .iter()
-        .any(|(row, _, _)| row.object_id != master_object_id)
-    {
-        return Err(SelectedAdmGraphError::BedDomain);
-    }
-    let master_object = single_object_by_id(&document, namespace, master_object_id)?;
-    let master_pack_id = first_child_text(master_object, "audioPackFormatIDRef", namespace)?;
-    if bed_rows
-        .iter()
-        .any(|(row, _, _)| row.pack_format != master_pack_id)
-    {
-        return Err(SelectedAdmGraphError::BedDomain);
-    }
-    let master_pack = lookup(&pack_format_nodes, &master_pack_id)?;
-    let pack_channel_ids = direct_child_texts(master_pack, "audioChannelFormatIDRef", namespace);
+    let pack_channel_ids = if expand_bed {
+        bed_rows
+            .iter()
+            .map(|(row, _, _)| row.channel_format.clone())
+            .collect()
+    } else {
+        let master_object_id = bed_rows[0].0.object_id.as_str();
+        if bed_rows
+            .iter()
+            .any(|(row, _, _)| row.object_id != master_object_id)
+        {
+            return Err(SelectedAdmGraphError::BedDomain);
+        }
+        let master_object = single_object_by_id(&document, namespace, master_object_id)?;
+        let master_pack_id = first_child_text(master_object, "audioPackFormatIDRef", namespace)?;
+        if bed_rows
+            .iter()
+            .any(|(row, _, _)| row.pack_format != master_pack_id)
+        {
+            return Err(SelectedAdmGraphError::BedDomain);
+        }
+        let master_pack = lookup(&pack_format_nodes, &master_pack_id)?;
+        direct_child_texts(master_pack, "audioChannelFormatIDRef", namespace)
+    };
     if pack_channel_ids.len() != SELECTED_BED_COUNT {
         return Err(SelectedAdmGraphError::BedPackDomain);
     }
@@ -1222,22 +1318,41 @@ fn single_speaker_label(
     Ok(labels[0].to_owned())
 }
 
+const BED_ROLES: [&str; SELECTED_BED_COUNT] = [
+    "front_left",
+    "front_right",
+    "front_center",
+    "lfe",
+    "side_left",
+    "side_right",
+    "rear_left",
+    "rear_right",
+    "top_side_left",
+    "top_side_right",
+];
+
 fn route_bed_speaker_label(label: &str) -> Result<(&'static str, u8), SelectedAdmGraphError> {
     let suffix = label
         .get(3..)
         .filter(|_| label.as_bytes().get(2) == Some(&b'_'))
         .unwrap_or(label);
     match suffix {
-        "L" => Ok(("front_left", 0)),
-        "R" => Ok(("front_right", 1)),
-        "C" => Ok(("front_center", 2)),
-        "LFE" => Ok(("lfe", 3)),
-        "Ls" | "Lss" => Ok(("side_left", 4)),
-        "Rs" | "Rss" => Ok(("side_right", 5)),
-        "Lrs" => Ok(("rear_left", 6)),
-        "Rrs" => Ok(("rear_right", 7)),
-        "Ltm" | "Lts" => Ok(("top_side_left", 8)),
-        "Rtm" | "Rts" => Ok(("top_side_right", 9)),
+        "L" | "FL" => Ok((BED_ROLES[0], 0)),
+        "R" | "FR" => Ok((BED_ROLES[1], 1)),
+        "C" | "FC" => Ok((BED_ROLES[2], 2)),
+        "LFE" => Ok((BED_ROLES[3], 3)),
+        "Ls" | "SL" | "Lss" => Ok((BED_ROLES[4], 4)),
+        "Rs" | "SR" | "Rss" => Ok((BED_ROLES[5], 5)),
+        "Lrs" | "Lb" | "BL" => Ok((BED_ROLES[6], 6)),
+        "Rrs" | "Rb" | "BR" => Ok((BED_ROLES[7], 7)),
+        "Ltm" | "TML" | "TpML" | "Lts" => Ok((BED_ROLES[8], 8)),
+        "Rtm" | "TMR" | "TpMR" | "Rts" => Ok((BED_ROLES[9], 9)),
+        "Lw" | "Lwide" | "WL" => Ok(("wide_left", 10)),
+        "Rw" | "Rwide" | "WR" => Ok(("wide_right", 11)),
+        "Ltf" | "TpFL" | "TFL" => Ok(("top_front_left", 12)),
+        "Rtf" | "TpFR" | "TFR" => Ok(("top_front_right", 13)),
+        "Ltr" | "TpBL" | "Ltb" | "TBL" => Ok(("top_back_left", 14)),
+        "Rtr" | "TpBR" | "Rtb" | "TBR" => Ok(("top_back_right", 15)),
         _ => Err(SelectedAdmGraphError::BedLabel),
     }
 }

@@ -18,6 +18,10 @@ cargo install --path crates/jocforge-cli --locked
 
 The `encode` command reads 48 kHz ADM BWF with 16-bit or 24-bit integer PCM. If an audioTrackUID declares bitDepth, it must match the WAV sample width.
 
+DirectSpeakers beds can use a subset of 7.1.2, including center mono, stereo, 5.0, 5.1, 7.1 and 5.1.2. The encoder maps speakerLabel values to L, R, C, LFE, Ls/Rs (or Lss/Rss), Lrs/Rrs and Ltm/Rtm (or Lts/Rts), fills missing positions with silence and preserves object tracks. For smaller or multiple beds, each bed must start at zero, span the file, use unique speaker positions and omit explicit gain. Matching positions sum across beds and require headroom and matching DBMD fields.
+
+For 7.1.4 and 9.1.6 beds, each top front (Ltf/Rtf) and top rear (Ltr/Rtr) speaker becomes a fixed object. The 9.1.6 front wides (Lw/Rw) add two more. Top middle (Ltm/Rtm) stays in the internal 7.1.2 bed. Allow for four or six extra scene objects respectively.
+
 If the WAV contains spare physical tracks, its CHNA must explicitly mark those tracks with `AT_00000000_00`. The encoder skips those tracks, not tracks merely containing silence. Missing CHNA rows do not mark tracks as unused.
 
 Encode the ADM BWF to 5.1 at the default 1024 kbps. JOCForge requires absolute paths; `$PWD` works in PowerShell and POSIX shells:
