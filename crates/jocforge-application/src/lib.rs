@@ -5,7 +5,7 @@ pub use jocforge_domain::frontend::job_configuration::FileRenderTiming;
 use jocforge_domain::frontend::job_configuration::{
     JobConfigurationError, PrimaryControlBindingError, PrimaryMetadataChunkHashes,
     SelectedJobConfiguration, SelectedPrimaryControlBinding, SelectedPrimaryRuntimeIdentity,
-    bind_admitted_selected_input, parse_selected_job_configuration,
+    bind_projected_adm_input, parse_selected_job_configuration,
 };
 pub use jocforge_domain::frontend::job_configuration::{
     JobXmlIngressError, SelectedJobFileReferences, SelectedWaveDescriptor,
@@ -349,20 +349,7 @@ impl PreparedJobInput {
         data_bytes: u64,
     ) -> Result<Self, PreparedJobInputError> {
         let graph = self.graph.graph();
-        let data_bytes = if graph.bed_mix_sources().is_empty() {
-            data_bytes
-        } else {
-            let physical_channels = u64::from(graph.file_channel_count());
-            let bytes_per_sample = u64::from(self.configuration.wave().pcm_bits() / 8);
-            let physical_stride = physical_channels * bytes_per_sample;
-            if data_bytes % physical_stride != 0 {
-                return Err(PreparedJobInputError::WaveTrackCountMismatch);
-            }
-            (data_bytes / physical_stride)
-                * u64::from(graph.receipt().physical_track_count())
-                * bytes_per_sample
-        };
-        let binding = bind_admitted_selected_input(
+        let binding = bind_projected_adm_input(
             &self.configuration,
             SelectedPrimaryRuntimeIdentity {
                 source_file_bytes: self.resource_identity.resource_bytes(),
@@ -377,6 +364,7 @@ impl PreparedJobInput {
                 job_xml_sha256: self.job_xml_sha256,
                 job_xml_bytes: self.job_xml_bytes,
             },
+            graph.file_channel_count(),
         )
         .map_err(PreparedJobInputError::PrimaryControlBinding)?;
         let controls = produce_primary_metadata_control_rows(&binding, graph, &self.dbmd)

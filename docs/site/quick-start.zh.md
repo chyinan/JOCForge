@@ -18,6 +18,10 @@ cargo install --path crates/jocforge-cli --locked
 
 `encode` 命令支持 48 kHz、16 位或 24 位整数 PCM 的 ADM BWF。如果 audioTrackUID 声明了 bitDepth，其值须与 WAV 的实际位深一致。
 
+DirectSpeakers Bed 可以使用 7.1.2 的扬声器子集，例如单声道 C、立体声、5.0、5.1、7.1 和 5.1.2。编码器按 speakerLabel 映射声道，缺位补静音，保留对象轨。支持 L、R、C、LFE、Ls/Rs（或 Lss/Rss）、Lrs/Rrs、Ltm/Rtm（或 Lts/Rts）。使用小型或多个 Bed 时，每个 Bed 须从零开始、覆盖完整文件、使用唯一的扬声器位置并省略显式增益。同位置声道相加，须预留混音余量并保持对应 DBMD 字段一致。
+
+7.1.4 和 9.1.6 Bed 按固定扬声器位置编码。前顶 Ltf/Rtf 和后顶 Ltr/Rtr 各占一个固定对象，9.1.6 的前宽 Lw/Rw 再占两个。中顶 Ltm/Rtm 保留在内部 7.1.2 Bed。编码时请为这两种布局分别预留 4 个和 6 个对象位置。
+
 如果 WAV 保留了未使用的物理轨，CHNA 必须用 `AT_00000000_00` 明确标记这些轨道。编码器只跳过明确标记的轨道，不会根据静音或缺少 CHNA 记录推断轨道未使用。
 
 将 ADM BWF 编码为默认 1024 kbps 的 5.1 音轨。JOCForge 要求绝对路径；`$PWD` 在 PowerShell 和 POSIX shell 中均可用：

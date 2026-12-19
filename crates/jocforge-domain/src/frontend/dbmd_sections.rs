@@ -142,6 +142,16 @@ impl SelectedDbmdSections {
             .iter()
             .enumerate()
             .map(|(host, inputs)| {
+                if inputs.is_empty() && host < 10 && sources.len() >= 10 {
+                    return Ok(DbmdTrackFields {
+                        track_index: host as u16,
+                        enum48: 0,
+                        enum52: 0,
+                        flag64: 0,
+                        raw_flag_low2: 0,
+                        raw_packed: 0,
+                    });
+                }
                 let mut fields = self
                     .fields_for_physical_host(u16::from(
                         *inputs.first().ok_or(DbmdSectionError::TrackTableInvalid)?,

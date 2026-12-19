@@ -62,6 +62,38 @@ pub(crate) struct RawAdmObjectEvent {
 }
 
 impl RawAdmObjectEvent {
+    /// A full-duration fixed speaker, expressed in ADM Cartesian coordinates.
+    pub(crate) fn fixed_speaker(
+        physical_host: u8,
+        track_uid: String,
+        object_id: String,
+        duration: String,
+        [x, y, z]: [i32; 3],
+    ) -> Self {
+        Self {
+            physical_host,
+            track_uid,
+            object_id,
+            object_start: "00:00:00".into(),
+            object_duration: duration.clone(),
+            block_rtime: "00:00:00".into(),
+            block_duration: duration,
+            cartesian: Some("1".into()),
+            jump_position: Some("1".into()),
+            interpolation_length: Some("0".into()),
+            coordinates: [
+                f64::from(x) / 16384.0 - 1.0,
+                1.0 - f64::from(y) / 16384.0,
+                f64::from(z) / 32768.0,
+            ]
+            .map(Some),
+            width: None,
+            depth: None,
+            height: None,
+            diffuse: None,
+        }
+    }
+
     pub(crate) fn from_xml(
         physical_host: u8,
         track_uid: String,
