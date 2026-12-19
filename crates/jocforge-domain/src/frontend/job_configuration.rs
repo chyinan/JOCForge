@@ -1246,6 +1246,15 @@ pub fn bind_admitted_selected_input(
     configuration: &SelectedJobConfiguration,
     identity: SelectedPrimaryRuntimeIdentity,
 ) -> Result<SelectedPrimaryControlBinding, PrimaryControlBindingError> {
+    bind_projected_adm_input(configuration, identity, configuration.wave().channels())
+}
+
+/// Validate physical RIFF bytes before deriving the projected control extent.
+pub fn bind_projected_adm_input(
+    configuration: &SelectedJobConfiguration,
+    identity: SelectedPrimaryRuntimeIdentity,
+    file_channels: u16,
+) -> Result<SelectedPrimaryControlBinding, PrimaryControlBindingError> {
     let selected_profile =
         resolve_selected_profile(&EncodingProfile::selected_with_rate_and_carriage(
             configuration.selected_profile().codec_rate(),
@@ -1255,6 +1264,11 @@ pub fn bind_admitted_selected_input(
     let wave = configuration.wave();
     let source_samples = AdmSampleCount::new(configuration.source_samples())
         .map_err(|_| PrimaryControlBindingError::SourceExtent)?;
+    let physical_bytes = configuration
+        .render_timeline
+        .file_samples()
+        .checked_mul(u64::from(file_channels) * u64::from(wave.pcm_bits()) / 8)
+        .ok_or(PrimaryControlBindingError::SourceExtent)?;
     let expected_data_bytes = configuration
         .render_timeline
         .file_samples()
@@ -1270,7 +1284,8 @@ pub fn bind_admitted_selected_input(
         || wave.channels() > MAX_SELECTED_INPUT_CHANNELS
         || !wave.has_supported_pcm_width()
         || identity.source_file_bytes == 0
-        || identity.data_bytes != expected_data_bytes
+        || file_channels == 0
+        || identity.data_bytes != physical_bytes
         || identity.data_bytes > identity.source_file_bytes
         || identity.job_xml_bytes == 0
     {
@@ -1281,7 +1296,7 @@ pub fn bind_admitted_selected_input(
         input_kind: configuration.input_kind(),
         source_file_name: configuration.input_reference().file_name().to_owned(),
         source_file_bytes: identity.source_file_bytes,
-        data_bytes: identity.data_bytes,
+        data_bytes: expected_data_bytes,
         wave,
         source_samples,
         file_samples: configuration.render_timeline.file_samples(),

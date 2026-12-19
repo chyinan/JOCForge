@@ -500,8 +500,15 @@ fn assert_bound_fixture_hashes() {
 }
 
 #[test]
-fn repeated_beds_follow_chna_hosts_and_validate_mix_metadata() {
-    use jocforge_domain::frontend::selected_adm_graph::SelectedAdmGraphError;
+fn compact_beds_mix_by_role() {
+    let (xml, chna) = repeated_bed_input(6);
+    let graph = parse_selected_adm_graph(xml.as_bytes(), &chna).unwrap();
+    assert_eq!(graph.bed_mix_sources()[0], [0, 11, 16]);
+    assert_eq!(graph.bed_mix_sources()[3], [3, 8, 13]);
+    assert!(graph.bed_mix_sources()[6..].iter().all(Vec::is_empty));
+}
+
+fn repeated_bed_input(width: u16) -> (String, Vec<u8>) {
     use std::fmt::Write;
 
     let mut axml = String::from("<ebuCoreMain>");
@@ -510,7 +517,7 @@ fn repeated_beds_follow_chna_hosts_and_validate_mix_metadata() {
     let roles = [
         "L", "R", "C", "LFE", "Lss", "Rss", "Lrs", "Rrs", "Lts", "Rts",
     ];
-    for (role, label) in roles.iter().enumerate() {
+    for (role, label) in roles.iter().take(usize::from(width)).enumerate() {
         let channel = format!("AC_{role:08X}");
         write!(
             pack_channels,
@@ -522,9 +529,9 @@ fn repeated_beds_follow_chna_hosts_and_validate_mix_metadata() {
     write!(axml, r#"<audioPackFormat audioPackFormatID="AP_00011001" typeDefinition="DirectSpeakers">{pack_channels}</audioPackFormat>"#).unwrap();
     for group in 0_u16..3 {
         let mut refs = String::new();
-        for ordinal in 0_u16..10 {
-            let host = 1 + group * 10 + ordinal;
-            let role = (ordinal + group) % 10;
+        for ordinal in 0_u16..width {
+            let host = 1 + group * width + ordinal;
+            let role = (ordinal + group) % width;
             let uid = format!("ATU_{host:08X}");
             let track = format!("AT_{host:08X}_01");
             let stream = format!("AS_{host:08X}");
@@ -539,10 +546,16 @@ fn repeated_beds_follow_chna_hosts_and_validate_mix_metadata() {
         write!(axml,r#"<audioObject audioObjectID="AO_{:04X}" start="00:00:00" duration="00:00:01"><audioPackFormatIDRef>AP_00011001</audioPackFormatIDRef>{refs}</audioObject>"#,0x1001+group*10).unwrap();
     }
     axml.push_str("</ebuCoreMain>");
-    let mut chna = vec![30, 0, 30, 0];
+    let mut chna = [(3 * width).to_le_bytes(); 2].concat();
     for record in records.iter().rev() {
         chna.extend_from_slice(record);
     }
+    (axml, chna)
+}
+#[test]
+fn repeated_beds_follow_chna_hosts_and_validate_mix_metadata() {
+    use jocforge_domain::frontend::selected_adm_graph::SelectedAdmGraphError;
+    let (axml, chna) = repeated_bed_input(10);
     let parse = |xml: &str| parse_selected_adm_graph(xml.as_bytes(), &chna);
     let graph = parse(&axml).unwrap();
     assert_eq!(graph.bed_mix_sources()[0], [0, 19, 28]);

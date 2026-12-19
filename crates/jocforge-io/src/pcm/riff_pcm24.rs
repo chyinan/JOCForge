@@ -360,8 +360,8 @@ impl ParsedRiffPcm24<'_> {
                     return Err(RiffPcm24Error::InvalidInput);
                 }
             }
-            for inputs in sources {
-                if inputs.is_empty() {
+            for (lane, inputs) in sources.iter().enumerate() {
+                if inputs.is_empty() && (lane >= 10 || sources.len() < 10) {
                     return Err(RiffPcm24Error::InvalidInput);
                 }
                 for &host in inputs {
@@ -568,10 +568,13 @@ fn mix_bed_channels(
     mut rows: Vec<Vec<u32>>,
     sources: &[Vec<u8>],
 ) -> Result<Vec<Vec<u32>>, RiffPcm24Error> {
+    let samples = rows.first().ok_or(RiffPcm24Error::InvalidInput)?.len();
     sources
         .iter()
         .map(|inputs| {
-            let (first, others) = inputs.split_first().ok_or(RiffPcm24Error::InvalidInput)?;
+            let Some((first, others)) = inputs.split_first() else {
+                return Ok(vec![0; samples]);
+            };
             let mut row = std::mem::take(&mut rows[usize::from(*first)]);
             if !others.is_empty() {
                 for (sample, bits) in row.iter_mut().enumerate() {
