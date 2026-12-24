@@ -49,7 +49,7 @@ Layout, substream, carriage and container flags are in the encoding pages. `jocf
 
 ## Fixed-speaker PCM
 
-Build the CLI from this checkout. For a 48 kHz 7.1.4 speaker mix in WAVE, request the 5.1 reconstruction profile at 1024 kbps. Relative paths resolve from the current directory.
+The [v1.2.1 release CLI](https://github.com/chyinan/JOCForge/releases/tag/v1.2.1) includes `encode-pcm`; building from source is optional. For a 48 kHz 7.1.4 speaker mix in WAVE, request the 5.1 reconstruction profile at 1024 kbps. Relative paths resolve from the current directory.
 
 ```text
 jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx3 --data-rate 1024
