@@ -19,7 +19,7 @@
 JOCForge is a clean-room Rust encoder for E-AC-3 JOC, the object-audio format used for Dolby Atmos delivery. It accepts two kinds of 48 kHz input:
 
 - **ADM BWF** (`encode`): reads the bed channels, object audio, and moving object positions from an ADM master.
-- **Fixed-speaker multichannel PCM** (`encode-pcm`, build from the current source): reads WAVE or interleaved raw PCM in supported speaker layouts up to 9.1.6. It uses the declared speaker positions and does not recover original moving objects from a rendered mix.
+- **Fixed-speaker multichannel PCM** (`encode-pcm`): reads WAVE or interleaved raw PCM in supported speaker layouts up to 9.1.6. It uses the declared speaker positions and does not recover original moving objects from a rendered mix.
 
 The encoder writes the AC-3/E-AC-3 audio carriers, JOC/OAMD metadata and EMDF signalling, and assembles the finished access units. Encoding does not require FFmpeg, a proprietary SDK, or a closed-source encoder.
 
@@ -111,7 +111,7 @@ Run `jocforge encode --help` for bitrate, substream, carriage and container cont
 
 ### Encode a multichannel PCM mix
 
-Build the CLI from this checkout to use `encode-pcm`. This example takes a 48 kHz 7.1.4 WAVE mix and writes EC-3 with the 5.1 reconstruction profile. The input speaker layout and output JOC profile are selected independently:
+The [v1.2.1 release CLI](https://github.com/chyinan/JOCForge/releases/tag/v1.2.1) includes `encode-pcm`; building from source is optional. This example takes a 48 kHz 7.1.4 WAVE mix and writes EC-3 with the 5.1 reconstruction profile. The input speaker layout and output JOC profile are selected independently:
 
 ```sh
 jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx3 --data-rate 1024
