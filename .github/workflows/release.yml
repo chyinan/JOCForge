@@ -87,9 +87,10 @@ jobs:
           cat > "$stage/USAGE.txt" <<EOF
           JOCForge ${VERSION} (${{ matrix.name }})
           ==========================================
-          jocforge.exe / jocforge: selected ADM BWF -> E-AC-3 JOC encoder
+          jocforge.exe / jocforge: ADM BWF or fixed-speaker PCM (48 kHz WAVE or interleaved raw PCM) -> E-AC-3 JOC
           Quick start
             ./jocforge --help
+            ./jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx3 --data-rate 1024
             ./jocforge encode "\$PWD/INPUT.adm.wav" "\$PWD/OUTPUT.candidate.ec3" --data-rate 1024
             mkdir "\$PWD/flat7x-output"
             ./jocforge encode "\$PWD/INPUT.adm.wav" "\$PWD/flat7x-output/OUTPUT.candidate.ec3" --joc-layout flat7x
@@ -110,9 +111,10 @@ jobs:
           @"
           JOCForge $env:VERSION (${{ matrix.name }})
           ==========================================
-          jocforge.exe: selected ADM BWF -> E-AC-3 JOC encoder
+          jocforge.exe: ADM BWF or fixed-speaker PCM (48 kHz WAVE or interleaved raw PCM) -> E-AC-3 JOC
           Quick start
             .\jocforge.exe --help
+            .\jocforge.exe encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx3 --data-rate 1024
             .\jocforge.exe encode "`$PWD/INPUT.adm.wav" "`$PWD/OUTPUT.candidate.ec3" --data-rate 1024
             mkdir "`$PWD/flat7x-output"
             .\jocforge.exe encode "`$PWD/INPUT.adm.wav" "`$PWD/flat7x-output/OUTPUT.candidate.ec3" --joc-layout flat7x
