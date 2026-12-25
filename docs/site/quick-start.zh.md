@@ -49,7 +49,7 @@ jocforge encode "$PWD/input.adm.wav" "$PWD/flat7x/mix.candidate.ec3" --joc-layou
 
 ## 固定声道 PCM
 
-先从当前源码构建 CLI。下面的命令读取 48 kHz、7.1.4 声道的 WAVE，使用 5.1 重建布局和 1024 kbps 码率。相对路径从当前目录解析。
+[v1.2.1 发布版 CLI](https://github.com/chyinan/JOCForge/releases/tag/v1.2.1) 已包含 `encode-pcm`，无需从源码构建。下面的命令读取 48 kHz、7.1.4 声道的 WAVE，使用 5.1 重建布局和 1024 kbps 码率。相对路径从当前目录解析。
 
 ```text
 jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx3 --data-rate 1024
