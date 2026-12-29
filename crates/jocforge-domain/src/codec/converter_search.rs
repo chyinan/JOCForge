@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 
-use super::bap::{BapBlock, BapFrame};
+use super::bap::{BapBlock, BapError, BapFrame, BapParameters, PreparedBapFrame};
 
 const FRAME_BITS_I16: i16 = 20_480;
 const FIRST_PARTITION_BITS_I16: i16 = 12_800;
@@ -146,6 +146,26 @@ where
     })
 }
 
+/// Internal prepared-mask adapter. The public candidate-tagged callback still
+/// obtains each full frame, preserving its observable validation and call order.
+pub(crate) fn search_converter_offset_from_prepared_bap(
+    input: &ConverterSearchInput,
+    masks: &PreparedBapFrame,
+    parameters: &BapParameters,
+) -> Result<ConverterSearchResult, ConverterFrameSearchError<BapError>> {
+    if input.header_cost < 0
+        || input.auxiliary_cost < 0
+        || input.fixed_costs.iter().any(|cost| *cost < 0)
+    {
+        return Err(ConverterFrameSearchError::InvalidCostInput);
+    }
+    search_candidates(input, |candidate| {
+        let candidate = u16::try_from(candidate)
+            .map_err(|_| ConverterFrameSearchError::CandidateBap(BapError::InputError))?;
+        Ok(masks.mantissa_costs(parameters, candidate))
+    })
+}
+
 fn search_candidates<F, E>(
     input: &ConverterSearchInput,
     mut mantissa_costs_for: F,
@@ -206,6 +226,10 @@ fn block_mantissa_cost(block: &BapBlock) -> i16 {
         *count = count.wrapping_add(1);
     }
 
+    mantissa_cost_from_counts(counts)
+}
+
+pub(super) fn mantissa_cost_from_counts(counts: [u16; 16]) -> i16 {
     let mut cost = 0_i16;
     for (code, count) in counts.into_iter().enumerate() {
         let contribution = match code {

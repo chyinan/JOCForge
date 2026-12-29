@@ -808,8 +808,9 @@ impl<'a> I0AudioBlockBudgetProbe<'a> {
         if q.value() == 0 {
             return false;
         }
-        let bap = self.masks.allocate(self.parameters, q.value());
-        let bits: i32 = super::converter_search::converter_mantissa_costs(bap.blocks())
+        let bits: i32 = self
+            .masks
+            .mantissa_costs(self.parameters, q.value())
             .into_iter()
             .map(i32::from)
             .sum();

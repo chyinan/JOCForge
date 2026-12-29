@@ -295,6 +295,7 @@ pub fn allocate_bap_frame_with_parameters(
 /// Candidate-independent psychoacoustic masks for a single source frame.
 pub(crate) struct PreparedBapFrame {
     rows: Vec<PreparedBapRow>,
+    cost_curve: std::sync::OnceLock<Option<BapCostCurve>>,
 }
 impl PreparedBapFrame {
     pub(crate) fn prepare(
@@ -366,7 +367,50 @@ impl PreparedBapFrame {
                 rows.push(prepare_bap_row(&row_input, parameters)?);
             }
         }
-        Ok(Self { rows })
+        Ok(Self {
+            rows,
+            cost_curve: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// Exact grouped bit costs without materializing the candidate's bin arrays.
+    pub(crate) fn mantissa_costs(&self, parameters: &BapParameters, candidate: u16) -> [i16; 6] {
+        if candidate == 0 {
+            return [0; 6];
+        }
+        match self
+            .cost_curve
+            .get_or_init(|| BapCostCurve::prepare(&self.rows, parameters))
+        {
+            Some(curve) if candidate <= 1023 => curve.costs(candidate),
+            _ => super::converter_search::converter_mantissa_costs(
+                self.allocate(parameters, candidate).blocks(),
+            ),
+        }
+    }
+
+    /// Reserved quantizer codes must retain the exact identity of their bin.
+    pub(crate) fn bap_at(
+        &self,
+        parameters: &BapParameters,
+        candidate: u16,
+        block: usize,
+        channel: usize,
+        bin: usize,
+    ) -> u8 {
+        if candidate == 0 {
+            return 0;
+        }
+        let row = &self.rows[block * (FULLBAND_CHANNEL_COUNT + 1) + channel];
+        let band = parameters
+            .bands
+            .partition_point(|band| usize::from(band.start) <= bin)
+            - 1;
+        let mask = row.band_mask[band];
+        let snr = i32::from(candidate) * 4 - 960;
+        let adjusted = ((mask - snr - i32::from(row.floor)).max(0) & 0x1fe0) + i32::from(row.floor);
+        let address = ((i32::from(row.psd[bin]) - adjusted) >> 5).clamp(0, 63);
+        parameters.bap_pointer[usize::try_from(address).expect("clamped nonnegative address")]
     }
 
     pub(crate) fn allocate(&self, parameters: &BapParameters, candidate: u16) -> BapFrame {
@@ -390,6 +434,98 @@ impl PreparedBapFrame {
             candidate_q: candidate,
             blocks,
         }
+    }
+}
+
+// The floor -2048 means (psd-floor)>>5 >= 64 for every valid exponent.
+// With no 13-bit mask wrap, the address reduces exactly to
+// clamp((q + intercept)>>3, 0, 63), where
+// intercept = 8*((psd-floor)>>5) - ((mask-floor+960)>>2) + 7.
+// Instead of allocating all bins at each q, count intercepts once per block.
+// Every BAP transition is a threshold on this same integer, so each candidate
+// is a few prefix-count lookups. All group rounding still happens per block.
+const MIN_INTERCEPT: i32 = -1024;
+const MAX_INTERCEPT: i32 = 504;
+const INTERCEPT_COUNT: usize = (MAX_INTERCEPT - MIN_INTERCEPT + 1) as usize;
+
+struct BapCostCurve {
+    prefix_counts: [Vec<u16>; 6],
+    thresholds: [i32; 15],
+}
+
+impl BapCostCurve {
+    fn prepare(rows: &[PreparedBapRow], parameters: &BapParameters) -> Option<Self> {
+        // The 13-bit wrap is possible outside the fast domain. Never extrapolate
+        // the simplified address formula to other floors or wrapped masks.
+        if rows.iter().any(|row| {
+            row.floor != -2048
+                || row
+                    .band_mask
+                    .iter()
+                    .any(|&mask| mask + 956 - i32::from(row.floor) >= 8192)
+        }) || parameters.bap_pointer[0] != 0
+            || parameters.bap_pointer[63] != 15
+            || parameters
+                .bap_pointer
+                .windows(2)
+                .any(|pair| pair[0] > pair[1])
+        {
+            return None;
+        }
+
+        let thresholds = std::array::from_fn(|index| {
+            let code = (index + 1) as u8;
+            8 * i32::try_from(parameters.bap_pointer.partition_point(|&bap| bap < code))
+                .expect("64-entry BAP pointer table")
+        });
+        let mut prefix_counts = std::array::from_fn(|_| vec![0_u16; INTERCEPT_COUNT + 1]);
+        for (block_rows, prefix) in rows
+            .chunks_exact(FULLBAND_CHANNEL_COUNT + 1)
+            .zip(&mut prefix_counts)
+        {
+            for row in block_rows {
+                for (&mask, band) in row.band_mask.iter().zip(&parameters.bands) {
+                    let mask_bias = ((mask - i32::from(row.floor) + 960) >> 2) - 7;
+                    let start = usize::from(band.start);
+                    let end = (start + usize::from(band.size)).min(row.psd.len());
+                    for &power in &row.psd[start..end] {
+                        let intercept =
+                            ((i32::from(power) - i32::from(row.floor)) >> 5) * 8 - mask_bias;
+                        // All possible threshold queries (q=1..1023) are
+                        // strictly above MIN and no greater than MAX.
+                        let index = usize::try_from(
+                            intercept.clamp(MIN_INTERCEPT, MAX_INTERCEPT) - MIN_INTERCEPT,
+                        )
+                        .expect("clamped intercept index");
+                        prefix[index + 1] += 1;
+                    }
+                }
+            }
+            for i in 1..prefix.len() {
+                prefix[i] += prefix[i - 1];
+            }
+        }
+        Some(Self {
+            prefix_counts,
+            thresholds,
+        })
+    }
+
+    fn costs(&self, candidate: u16) -> [i16; 6] {
+        std::array::from_fn(|block| {
+            let prefix = &self.prefix_counts[block];
+            let mut counts = [0; 16];
+            let mut previous = 0;
+            for (bap, &threshold) in self.thresholds.iter().enumerate() {
+                let index = usize::try_from(threshold - i32::from(candidate) - MIN_INTERCEPT)
+                    .expect("candidate threshold index");
+                let below = prefix[index];
+                counts[bap] = below - previous;
+                previous = below;
+            }
+            counts[15] = prefix[INTERCEPT_COUNT] - previous;
+            super::converter_search::mantissa_cost_from_counts(counts)
+        })
     }
 }
 
@@ -812,4 +948,138 @@ fn s16_sub(left: i16, right: i16) -> i16 {
 fn saturate_i16(value: i32) -> i16 {
     let clamped = value.clamp(i32::from(i16::MIN), i32::from(i16::MAX));
     i16::try_from(clamped).expect("the value is clamped to the I16 range")
+}
+
+#[cfg(test)]
+mod cost_curve_tests {
+    use super::*;
+    use crate::codec::converter_search::{
+        ConverterSearchInput, converter_mantissa_costs, search_converter_offset_from_bap_frame,
+        search_converter_offset_from_prepared_bap,
+    };
+
+    #[test]
+    fn exact_cost_curve_matches_every_q_and_public_converter_search() {
+        let parameters = load_bap_parameters(Some(include_bytes!(
+            "../../../../outputs/IMPLEMENTER_SUPPLEMENTS/CODEC-PUBLIC-BAP-PROVIDER-V1/public-bap-48k-v1.json"
+        )))
+        .unwrap();
+
+        for pattern in 0..8_usize {
+            let extents = [217, 217, 217, 217, 217, 7];
+            let mut state = 42_u32;
+            let rows: [[Vec<u8>; 6]; 6] = std::array::from_fn(|block| {
+                std::array::from_fn(|channel| {
+                    (0..extents[channel])
+                        .map(|bin| {
+                            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                            match pattern % 4 {
+                                0 => 24,
+                                1 => ((bin / 6 + block + channel) % 25) as u8,
+                                2 => ((state >> 24) % 25) as u8,
+                                _ => {
+                                    if bin < 8 {
+                                        0
+                                    } else {
+                                        24
+                                    }
+                                }
+                            }
+                        })
+                        .collect()
+                })
+            });
+            let input = BapFrameInput {
+                decoded_exponents_by_block: &std::array::from_fn(|b| {
+                    std::array::from_fn(|c| rows[b][c].as_slice())
+                }),
+                end_exclusive_by_channel: extents,
+                candidate: 1,
+                slow_decay_code: 2,
+                fast_decay_code: 1,
+                slow_gain_code: 1,
+                db_per_bit_codes: std::array::from_fn(|b| ((b + pattern) % 4) as u8),
+                floor_code: if pattern < 6 { 7 } else { 0 },
+                fast_gain_code: if pattern % 2 == 0 { 1 } else { 4 },
+                caller_all_active_fine_zero_by_block: [false; 6],
+                profile: BapProfileInput::selected(),
+            };
+            let prepared = PreparedBapFrame::prepare(&parameters, &input).unwrap();
+            assert_eq!(
+                BapCostCurve::prepare(&prepared.rows, &parameters).is_some(),
+                pattern < 6
+            );
+            for q in 0..=1023 {
+                let actual = prepared.allocate(&parameters, q);
+                assert_eq!(
+                    prepared.mantissa_costs(&parameters, q),
+                    converter_mantissa_costs(actual.blocks()),
+                    "pattern={pattern},q={q}"
+                );
+                for (block, row) in actual.blocks().iter().enumerate() {
+                    for (channel, bins) in row
+                        .fullband_rows()
+                        .iter()
+                        .map(<[u8; FULLBAND_BIN_COUNT]>::as_slice)
+                        .chain(std::iter::once(row.lfe_row().as_slice()))
+                        .enumerate()
+                    {
+                        for bin in [0, bins.len() / 2, bins.len() - 1] {
+                            assert_eq!(
+                                prepared.bap_at(&parameters, q, block, channel, bin),
+                                bins[bin]
+                            );
+                        }
+                    }
+                }
+            }
+            for header_cost in [0, 512, 1_280, 20_000, i16::MAX] {
+                let search = ConverterSearchInput {
+                    header_cost,
+                    fixed_costs: [64, 128, 180, 240, 360, 500],
+                    auxiliary_cost: 17,
+                };
+                assert_eq!(
+                    search_converter_offset_from_prepared_bap(&search, &prepared, &parameters),
+                    search_converter_offset_from_bap_frame(&search, |q| {
+                        Ok::<_, BapError>(prepared.allocate(&parameters, u16::try_from(q).unwrap()))
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_mask_uses_exact_materialized_costs() {
+        let parameters = load_bap_parameters(Some(include_bytes!(
+            "../../../../outputs/IMPLEMENTER_SUPPLEMENTS/CODEC-PUBLIC-BAP-PROVIDER-V1/public-bap-48k-v1.json"
+        )))
+        .unwrap();
+        let row = [0; 217];
+        let lfe = [0; 7];
+        let input = BapFrameInput {
+            decoded_exponents_by_block: &[[&row, &row, &row, &row, &row, &lfe]; 6],
+            end_exclusive_by_channel: [217, 217, 217, 217, 217, 7],
+            candidate: 1,
+            slow_decay_code: 2,
+            fast_decay_code: 1,
+            slow_gain_code: 1,
+            db_per_bit_codes: [3; 6],
+            floor_code: 7,
+            fast_gain_code: 1,
+            caller_all_active_fine_zero_by_block: [false; 6],
+            profile: BapProfileInput::selected(),
+        };
+        let mut prepared = PreparedBapFrame::prepare(&parameters, &input).unwrap();
+        // Exercise the conservative escape hatch even though the ordinary
+        // provider's valid rows cannot reach this contrived private mask.
+        prepared.rows[0].band_mask[0] = i32::from(i16::MAX);
+        assert!(BapCostCurve::prepare(&prepared.rows, &parameters).is_none());
+        for q in 0..=1023 {
+            assert_eq!(
+                prepared.mantissa_costs(&parameters, q),
+                converter_mantissa_costs(prepared.allocate(&parameters, q).blocks())
+            );
+        }
+    }
 }

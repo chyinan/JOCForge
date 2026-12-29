@@ -695,10 +695,10 @@ pub fn build_selected_frame_trial(
     )))
 }
 
-fn trial_bap_frame(
-    plan: &SelectedFrameTrialPlan<'_>,
+fn trial_bap_masks<'a>(
+    plan: &'a SelectedFrameTrialPlan<'_>,
     q: u16,
-) -> Result<Option<super::bap::BapFrame>, SelectedFrameTrialFatalError> {
+) -> Result<Option<&'a PreparedBapFrame>, SelectedFrameTrialFatalError> {
     let masks = plan.bap_masks.get_or_init(|| {
         let exponent_rows_by_block: [[&[u8]; 6]; BLOCK_COUNT] = std::array::from_fn(|block| {
             std::array::from_fn(|channel| {
@@ -737,19 +737,25 @@ fn trial_bap_frame(
         };
         PreparedBapFrame::prepare(&plan.bap_parameters, &bap_input)
     });
-    let bap_frame = match masks.as_ref().map_err(|e| *e) {
-        Ok(rows) => rows.allocate(&plan.bap_parameters, q),
-        Err(BapError::InputError) => {
-            return Ok(None);
-        }
+    match masks.as_ref().map_err(|e| *e) {
+        Ok(rows) => Ok(Some(rows)),
+        Err(BapError::InputError) => Ok(None),
         Err(
             error @ (BapError::ParameterUnavailable
             | BapError::ParameterError
             | BapError::UnsupportedProfile),
-        ) => {
-            return Err(SelectedFrameTrialFatalError::BapProvider(error));
-        }
+        ) => Err(SelectedFrameTrialFatalError::BapProvider(error)),
+    }
+}
+
+fn trial_bap_frame(
+    plan: &SelectedFrameTrialPlan<'_>,
+    q: u16,
+) -> Result<Option<super::bap::BapFrame>, SelectedFrameTrialFatalError> {
+    let Some(masks) = trial_bap_masks(plan, q)? else {
+        return Ok(None);
     };
+    let bap_frame = masks.allocate(&plan.bap_parameters, q);
     if bap_frame.candidate_q() != q {
         return Err(SelectedFrameTrialFatalError::BapCandidateJoin {
             requested: q,
@@ -823,24 +829,18 @@ impl MainQBudget {
         plan: &SelectedFrameTrialPlan<'_>,
         q: u16,
     ) -> Result<bool, SelectedFrameTrialFatalError> {
-        let Some(frame) = trial_bap_frame(plan, q)? else {
+        let Some(masks) = trial_bap_masks(plan, q)? else {
             return Ok(false);
         };
         let Some(available) = self.available_bits else {
             return Ok(false);
         };
         for &(block, channel, bin, reserved) in &self.reserved_codes {
-            let row = &frame.blocks()[block];
-            let bap = if channel < FULLBAND_LANE_COUNT {
-                row.fullband_rows()[channel][bin]
-            } else {
-                row.lfe_row()[bin]
-            };
-            if bap == reserved {
+            if masks.bap_at(&plan.bap_parameters, q, block, channel, bin) == reserved {
                 return Ok(false);
             }
         }
-        let costs = super::converter_search::converter_mantissa_costs(frame.blocks());
+        let costs = masks.mantissa_costs(&plan.bap_parameters, q);
         Ok(costs.into_iter().map(i32::from).sum::<i32>()
             <= i32::try_from(available).expect("frame bits fit i32"))
     }
