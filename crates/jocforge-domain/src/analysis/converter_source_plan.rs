@@ -17,7 +17,8 @@ use crate::{
         },
         converter_header_cost::virtual_header_fixed_bit_cost,
         converter_search::{
-            ConverterFrameSearchError, ConverterSearchInput, search_converter_offset_from_bap_frame,
+            ConverterFrameSearchError, ConverterSearchInput,
+            search_converter_offset_from_prepared_bap,
         },
         exponent_refresh_state::refresh_exponent_state,
         selected_frame_trial::SelectedBsiInput,
@@ -424,11 +425,9 @@ pub fn prepare_f11_converter_source_result(
     let masks = PreparedBapFrame::prepare(bap_provider, &input).map_err(|error| {
         ConverterSourcePlanError::ConverterSearch(ConverterFrameSearchError::CandidateBap(error))
     })?;
-    let search_result = search_converter_offset_from_bap_frame(&search_input, |candidate| {
-        let candidate = u16::try_from(candidate).map_err(|_| BapError::InputError)?;
-        Ok(masks.allocate(bap_provider, candidate))
-    })
-    .map_err(ConverterSourcePlanError::ConverterSearch)?;
+    let search_result =
+        search_converter_offset_from_prepared_bap(&search_input, &masks, bap_provider)
+            .map_err(ConverterSourcePlanError::ConverterSearch)?;
     let converter_snr_offset = search_result
         .best_offset()
         .ok_or(ConverterSourcePlanError::NoFeasibleConverterOffset)?;
