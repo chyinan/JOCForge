@@ -111,7 +111,7 @@ Run `jocforge encode --help` for bitrate, substream, carriage and container cont
 
 ### Encode a multichannel PCM mix
 
-The [v1.2.1 release CLI](https://github.com/chyinan/JOCForge/releases/tag/v1.2.1) includes `encode-pcm`; building from source is optional. This example takes a 48 kHz 7.1.4 WAVE mix and writes EC-3 with the 5.1 reconstruction profile. The input speaker layout and output JOC profile are selected independently:
+The [release CLI](https://github.com/chyinan/JOCForge/releases/latest) includes `encode-pcm`; building from source is optional. This example takes a 48 kHz 7.1.4 WAVE mix and writes EC-3 with the 5.1 reconstruction profile. The input speaker layout and output JOC profile are selected independently:
 
 ```sh
 jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx3 --data-rate 1024

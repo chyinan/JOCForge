@@ -1,6 +1,6 @@
 # Install from crates.io
 
-JOCForge 1.2.1 is published on crates.io. You need Rust 1.85 or newer.
+JOCForge stable releases are published on crates.io. You need Rust 1.85 or newer.
 
 ## Install the CLI
 
@@ -9,7 +9,7 @@ cargo install jocforge --locked
 jocforge --version
 ```
 
-The package name and the binary name are both `jocforge`. `--locked` uses the lockfile shipped inside the package. The crate page is [jocforge 1.2.1](https://crates.io/crates/jocforge/1.2.1).
+The package name and the binary name are both `jocforge`. `--locked` uses the lockfile shipped inside the package. The crate page is [jocforge](https://crates.io/crates/jocforge).
 
 The [quick start](quick-start.md) shows the default 5.1 encode and the Flat 7.1 candidate. JOCForge requires absolute paths.
 

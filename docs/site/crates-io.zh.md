@@ -1,6 +1,6 @@
 # 从 crates.io 安装
 
-JOCForge 1.2.1 已发布到 crates.io。编译器需要 Rust 1.85 或更新版本。
+JOCForge 稳定版发布到 crates.io。编译器需要 Rust 1.85 或更新版本。
 
 ## 安装命令行
 
@@ -9,7 +9,7 @@ cargo install jocforge --locked
 jocforge --version
 ```
 
-包名和可执行文件名都是 `jocforge`。`--locked` 使用包里自带的 lockfile。crate 页面是 [jocforge 1.2.1](https://crates.io/crates/jocforge/1.2.1)。
+包名和可执行文件名都是 `jocforge`。`--locked` 使用包里自带的 lockfile。crate 页面是 [jocforge](https://crates.io/crates/jocforge)。
 
 [快速开始](quick-start.md) 写了默认的 5.1 编码，以及 Flat 7.1 候选输出。JOCForge 要求绝对路径。
 
