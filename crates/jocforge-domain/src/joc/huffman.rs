@@ -2,7 +2,7 @@
 //! Hash-pinned F05Q Huffman codebooks and pure bitstream operations.
 
 use sha2::{Digest, Sha256};
-use std::fmt;
+use std::{fmt, sync::OnceLock};
 
 pub mod id14_header;
 pub use id14_header::{
@@ -173,16 +173,24 @@ struct DecodeNode {
 /// An immutable six-table set, validated before any table can be used.
 #[derive(Debug)]
 pub struct HuffmanCodebooks {
-    tables: [HuffmanTable; 6],
+    tables: &'static [HuffmanTable; 6],
 }
 
 impl HuffmanCodebooks {
     /// Loads the hash-pinned selected tables embedded with the domain crate.
     pub fn selected() -> Result<Self, HuffmanError> {
-        if sha256_hex(SELECTED_CODEBOOKS.as_bytes()) != SELECTED_CODEBOOKS_SHA256 {
-            return Err(HuffmanError::TableInvalid);
-        }
-        Self::from_json(SELECTED_CODEBOOKS)
+        // Both ID14 writing and parsing use the same immutable embedded bytes.
+        static TABLES: OnceLock<Result<[HuffmanTable; 6], HuffmanError>> = OnceLock::new();
+        let tables = TABLES.get_or_init(|| {
+            if sha256_hex(SELECTED_CODEBOOKS.as_bytes()) != SELECTED_CODEBOOKS_SHA256 {
+                return Err(HuffmanError::TableInvalid);
+            }
+            Self::parse_tables(SELECTED_CODEBOOKS)
+        });
+        tables
+            .as_ref()
+            .map(|tables| Self { tables })
+            .map_err(Clone::clone)
     }
 
     /// Returns the fully validated table identified by its F05Q role.
@@ -315,7 +323,7 @@ impl HuffmanCodebooks {
         })
     }
 
-    fn from_json(source: &str) -> Result<Self, HuffmanError> {
+    fn parse_tables(source: &str) -> Result<[HuffmanTable; 6], HuffmanError> {
         let root: serde_json::Value =
             serde_json::from_str(source).map_err(|_| HuffmanError::TableInvalid)?;
         if root["schema"] != "joc-huffman-codebooks.v1" {
@@ -432,7 +440,7 @@ impl HuffmanCodebooks {
 
         let tables: [HuffmanTable; 6] =
             tables.try_into().map_err(|_| HuffmanError::TableInvalid)?;
-        Ok(Self { tables })
+        Ok(tables)
     }
 }
 
@@ -903,13 +911,25 @@ mod tests {
     }
 
     #[test]
+    fn selected_handles_share_the_validated_immutable_tables_across_threads() {
+        let first = HuffmanCodebooks::selected().unwrap();
+        let second = std::thread::spawn(HuffmanCodebooks::selected)
+            .join()
+            .unwrap()
+            .unwrap();
+        for id in TABLE_ORDER {
+            assert!(std::ptr::eq(first.table(id), second.table(id)));
+        }
+    }
+
+    #[test]
     fn codebook_provider_rejects_prefix_conflicts_before_use() {
         let mut parameters: serde_json::Value = serde_json::from_str(SELECTED_CODEBOOKS).unwrap();
         parameters["tables"]["position_5"]["entries"][1]["code"] = 0.into();
         parameters["tables"]["position_5"]["entries"][1]["bit_length"] = 1.into();
         parameters["tables"]["position_5"]["entries"][1]["msb_first_bits"] = "0".into();
         assert_eq!(
-            HuffmanCodebooks::from_json(&parameters.to_string()).unwrap_err(),
+            HuffmanCodebooks::parse_tables(&parameters.to_string()).unwrap_err(),
             HuffmanError::TableInvalid,
         );
     }
