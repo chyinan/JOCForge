@@ -73,19 +73,19 @@ with jocforge.Encoder("7.1.4", dialnorm=-24) as enc, open("mix.ec3", "xb") as ou
 未指定参数时沿用原生 CLI 默认值：普通 raw 输出 idx3 / 1024 kbps，CMAF 默认总码率 1664 kbps。载体码率和总码率互斥，各布局及组合由原生 CLI 校验。布局名称为 idx0 到 idx4，flat7x 是 idx1 的别名。
 
 ```python
-# Raw EC-3, 384 kbps, 12 coded objects (experimental native object budget).
+# 原始 EC-3，384 kbps，12 个编码对象（原生编码器的实验性对象数配置）。
 jocforge.encode_adm("mix.adm.wav", "mix.ec3", joc_layout=3,
                     bitrate_kbps=384, joc_objects=12)
-# Native Flat7x, aggregate 1664 kbps, Surround EX mode 2.
-# Seven-carrier native output requires a new empty attempt directory.
+# 原生 Flat7x，总码率 1664 kbps，Surround EX 模式 2。
+# 原生七载体输出必须放在新建的空目录中。
 jocforge.encode_adm("mix.adm.wav", "empty-attempt/mix.candidate.ec3",
                     joc_layout="flat7x", total_rate_kbps=1664, surround_ex=2)
-# CMAF fragments. D0 is 640 kbps; aggregate 1664 kbps if omitted.
+# CMAF 分片。D0 码率为 640 kbps；未指定总码率时为 1664 kbps。
 jocforge.encode_adm("mix.adm.wav", "mix.mp4", container="cmaf",
                     joc_layout="idx4", total_rate_kbps=1664,
                     etsi_strict=True, lfe_owner="replace-independent")
-# XML jobs expose the native ADM timing/trim/silence, loudness/dialogue,
-# dialnorm and DRC, downmix, and other admitted XML controls.
+# XML 作业支持原生 ADM 的时间设置、裁剪、静音、响度与对白测量、
+# dialnorm、DRC、缩混及其他允许的 XML 参数。
 jocforge.encode_adm(job_xml="job.xml", preflight_only=True)
 jocforge.encode_adm(job_xml="job.xml")
 ```
@@ -97,10 +97,10 @@ XML 作业由 XML 提供输入、输出和载体码率，不要同时传位置�
 ### 固定扬声器文件
 
 ```python
-# Offline automatic loudness measurement; layout may be omitted when
-# a WAVE speaker mask identifies it uniquely.
+# 离线自动响度测量；如果 WAVE 扬声器掩码能唯一确定布局，
+# 可以省略布局参数。
 jocforge.encode_pcm_file("7.1.4.wav", "mix.ec3", channel_layout="7.1.4")
-# One-pass raw PCM file using explicit input format, clock and physical order.
+# 单遍处理裸 PCM 文件，显式指定输入格式、采样率及物理声道顺序。
 jocforge.encode_pcm_file("source.f32le", "mix.ec3",
                          input_format="f32le", sample_rate=48000,
                          channel_layout="5.1",
