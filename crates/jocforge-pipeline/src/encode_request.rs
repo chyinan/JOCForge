@@ -1689,6 +1689,11 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
             data_rate_kbps,
         )
     };
+    let (frame_bytes, aggregate_rate_kbps) =
+        match topology.as_ref().and_then(SubstreamPlan::flat7x_rates) {
+            Some([core, surround]) => (((core + surround) * 4) as usize, core + surround),
+            None => (frame_bytes, aggregate_rate_kbps),
+        };
     let ac3_core = topology
         .as_ref()
         .is_some_and(|plan| plan.ac3_core_lfe().is_some());
@@ -2323,7 +2328,7 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         roots.phase_generation(),
     );
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some((_, mut file)) = composition {
+    if let Some((plan, mut file)) = composition {
         roots
             .output()
             .validate_finalize_proposal(&finalize_proposal)
@@ -2339,6 +2344,8 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
                 roots.published_aus() * u64::from(rate) * 4
             } else if ac3_core {
                 roots.published_aus() * 5120
+            } else if plan.flat7x_rates().is_some() {
+                roots.published_aus() * frame_bytes as u64
             } else {
                 roots.durable_bytes()
             }

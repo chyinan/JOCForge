@@ -976,3 +976,22 @@ and `extreme-overlap*/result.json` under
 a single F03/F04 numerical producer with two typed consumers and compact,
 bounded handoff data. It should avoid preserving full MAIN owner roots
 while retaining separate Meter/MAIN F05 derivation and publication order.
+
+## Independent rates for raw Flat7x
+
+The optional two-rate path uses a 5.1 independent frame with LFE and a
+dependent frame mapping both surround pairs. The existing carrier and
+total-rate paths retain their previous layouts. A six-block frame at
+48 kHz lasts 32 ms, so each frame occupies four bytes per kbps.
+
+Synthetic 48 kHz ADM cues exercised all 36 pairs of 384, 448, 576, 640,
+768 and 1024 kbps over 121 and 1441 access units. Frame lengths matched
+the requested rates. External verification parsed every JOC and OAMD
+payload. Both FFmpeg and oadec reproduced the isolated channel cues.
+Repeat encodes matched byte for byte within each configuration.
+
+Three fresh 46.112-second synthetic encodes per case with six CPUs gave
+median times of 5.161 s for standard Flat7x 1024, 4.594 s for 640 + 384
+and 4.709 s for 1024 + 1024. Filesystem cache state was uncontrolled.
+These timings are specific to this fixture. Hardware compatibility
+requires separate playback testing.

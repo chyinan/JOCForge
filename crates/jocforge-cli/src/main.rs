@@ -92,6 +92,12 @@ mod command {
         /// Total bitrate for paired elementary streams or the CMAF track.
         #[arg(long, value_name = "KBPS", conflicts_with = "data_rate", value_parser = total_rate_parser(true))]
         total_rate: Option<String>,
+        /// Independent E-AC-3 5.1 bitrate for a Flat7x pair.
+        #[arg(long, requires = "surround_rate", conflicts_with_all = ["data_rate", "total_rate", "job_xml", "dependent_count", "lfe_owner", "block_partition", "carriage", "emdf_profile", "etsi_strict"], value_parser = carrier_rate_parser())]
+        core_rate: Option<String>,
+        /// Dependent E-AC-3 surround bitrate including Atmos metadata.
+        #[arg(long, requires = "core_rate", value_parser = carrier_rate_parser())]
+        surround_rate: Option<String>,
         /// Select idx0 through idx4; flat7x is an alias for idx1. Defaults to idx3.
         #[arg(long, value_name = "LAYOUT", value_parser = joc_layout_parser())]
         joc_layout: Option<JocReconstructionLayout>,
@@ -233,7 +239,29 @@ mod command {
                 } else {
                     EmdfCarriageProfile::DeployedCompat
                 };
-                let topology = if cmaf {
+                let pair = if let Some((core, surround)) =
+                    args.core_rate.as_ref().zip(args.surround_rate.as_ref())
+                {
+                    if layout != JocReconstructionLayout::Flat7x || cmaf {
+                        eprintln!("Separate rates require raw Flat7x output");
+                        return ExitCode::from(2);
+                    }
+                    match SubstreamPlan::flat7x_pair(
+                        core.parse().unwrap(),
+                        surround.parse().unwrap(),
+                    ) {
+                        Ok(plan) => Some(plan),
+                        Err(e) => {
+                            eprintln!("{e}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                } else {
+                    None
+                };
+                let topology = if pair.is_some() {
+                    pair
+                } else if cmaf {
                     let rate = args
                         .total_rate
                         .as_deref()
@@ -374,7 +402,9 @@ mod command {
                         )
                     }
                 } else {
-                    let rate = if cmaf {
+                    let rate = if let Some(surround) = args.surround_rate.as_deref() {
+                        CodecRateProfile::from_xml_token(surround).expect("validated surround rate")
+                    } else if cmaf {
                         CodecRateProfile::Kbps640
                     } else if let Some(total) = args.total_rate {
                         paired_codec_rate(&total).expect("validated dependent bitrate")

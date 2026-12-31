@@ -64,6 +64,7 @@ pub(super) struct FramePlan {
 pub struct SubstreamPlan {
     ac3_core: bool,
     cmaf_rate: Option<u32>,
+    flat7x_rates: Option<[u32; 2]>,
     pub(super) emdf_location: EmdfLocation,
     pub(super) frames: Vec<FramePlan>,
     pub(super) partition: BlockPartition,
@@ -135,9 +136,32 @@ impl SubstreamPlan {
             layout,
             ac3_core: false,
             cmaf_rate: None,
+            flat7x_rates: None,
             emdf_location: EmdfLocation::SkipField,
             partition: BlockPartition::Six,
         })
+    }
+
+    /// Functional Core: a six-block E-AC-3 pair with a complete surround replacement.
+    pub fn flat7x_pair(core: u32, surround: u32) -> Result<Self, String> {
+        if ![core, surround]
+            .into_iter()
+            .all(|rate| matches!(rate, 384 | 448 | 576 | 640 | 768 | 1024))
+        {
+            return Err("unsupported Flat7x substream rate".into());
+        }
+        let mut plan = Self::new(JocReconstructionLayout::Flat7x, 1, LfeOwner::Independent)?;
+        plan.frames[1] = FramePlan {
+            channels: vec![3, 4, 5, 6],
+            map: 0x1a00,
+            lfe: false,
+        };
+        plan.flat7x_rates = Some([core, surround]);
+        Ok(plan)
+    }
+
+    pub fn flat7x_rates(&self) -> Option<[u32; 2]> {
+        self.flat7x_rates
     }
 
     pub fn cmaf(layout: JocReconstructionLayout, rate: u32) -> Result<Self, String> {
@@ -160,7 +184,8 @@ impl SubstreamPlan {
         self.cmaf_rate
     }
     pub fn with_ac3_core(mut self) -> Result<Self, String> {
-        if self.cmaf_rate.is_some()
+        if self.flat7x_rates.is_some()
+            || self.cmaf_rate.is_some()
             || self.frames.len() != 2
             || self.partition != BlockPartition::Six
             || self.emdf_location != EmdfLocation::FrameEnd
@@ -196,6 +221,17 @@ impl SubstreamPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat7x_pair_replaces_both_surround_pairs_and_preserves_core_lfe() {
+        let plan = SubstreamPlan::flat7x_pair(1024, 384).unwrap();
+        assert_eq!(plan.flat7x_rates(), Some([1024, 384]));
+        assert_eq!(plan.frames[1].channels, [3, 4, 5, 6]);
+        assert_eq!(plan.frames[1].map, 0x1a00);
+        assert!(plan.frames[0].lfe && !plan.frames[1].lfe);
+        assert!(SubstreamPlan::flat7x_pair(1025, 640).is_err());
+        assert!(SubstreamPlan::flat7x_pair(640, 0).is_err());
+    }
 
     #[test]
     fn ac3_core_requires_one_six_block_dependent_with_frame_end_metadata() {
