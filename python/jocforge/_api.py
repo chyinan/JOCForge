@@ -2,6 +2,7 @@
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -166,12 +167,117 @@ def encode_pcm(pcm, *, layout, dialnorm, **settings):
         return b"".join(au.data for au in encoder.push(pcm) + encoder.finish())
 
 
-def encode_adm(source, destination, *, joc_layout=3, bitrate_kbps=1024):
-    """Encode one complete ADM BWF to elementary EC-3 using the co-packaged native CLI."""
-    if type(joc_layout) is not int or not 0 <= joc_layout <= 4:
-        raise ValueError("joc_layout must be an output index in 0..4")
-    if type(bitrate_kbps) is not int or bitrate_kbps <= 0:
-        raise ValueError("bitrate_kbps must be a positive integer")
-    subprocess.run([str(_CLI), "encode", "--joc-layout", f"idx{joc_layout}",
-                    "--data-rate", str(bitrate_kbps), "--",
+def _layout_flag(layout: int | str | None) -> str | None:
+    if type(layout) is int:
+        if not 0 <= layout <= 4:
+            raise ValueError("numeric joc_layout must be in 0..4")
+        return f"idx{layout}"
+    if layout is None or isinstance(layout, str):
+        return layout
+    raise TypeError("joc_layout must be a numeric index, CLI layout name, or None")
+
+
+def _file_options(values, switches=()):
+    """Only emit explicitly supplied settings; let the native CLI validate its contract."""
+    args = []
+    for name, value in values:
+        if value is not None:
+            if type(value) not in (str, int):
+                raise TypeError(f"{name} must be a string, integer or None")
+            # An equals sign keeps a value starting with '-' from becoming a second flag.
+            args.append(f"--{name}={value}")
+    for name, enabled in switches:
+        if type(enabled) is not bool:
+            raise TypeError(f"{name} must be a bool")
+        if enabled:
+            args.append(f"--{name}")
+    return args
+
+
+def encode_adm(
+    source: str | os.PathLike[str] | None = None,
+    destination: str | os.PathLike[str] | None = None,
+    *,
+    joc_layout: int | str | None = None,
+    bitrate_kbps: int | None = None,
+    total_rate_kbps: int | None = None,
+    joc_objects: int | None = None,
+    surround_ex: int | None = None,
+    etsi_strict: bool = False,
+    container: str | None = None,
+    carriage: str | None = None,
+    emdf_profile: str | None = None,
+    block_partition: str | None = None,
+    dependent_count: int | None = None,
+    lfe_owner: str | None = None,
+    job_xml: str | os.PathLike[str] | None = None,
+    preflight_only: bool = False,
+) -> None:
+    """Encode ADM BWF (raw EC-3 or CMAF) or run an XML job with the bundled native CLI.
+
+    Use either source and destination, or job_xml. Omitted settings retain the native
+    CLI defaults (including container-dependent bitrates). Native errors raise
+    CalledProcessError; job XML supplies the detailed loudness, timing and mix options.
+    """
+    if job_xml is None:
+        if source is None or destination is None:
+            raise ValueError("source and destination are required without job_xml")
+        if preflight_only:
+            raise ValueError("preflight_only requires job_xml")
+        paths = ["--", os.path.abspath(source), os.path.abspath(destination)]
+    else:
+        if source is not None or destination is not None:
+            raise ValueError("job_xml cannot be combined with source or destination")
+        paths = ["--job-xml=" + os.path.abspath(job_xml)]
+    args = _file_options(
+        (("joc-layout", _layout_flag(joc_layout)), ("data-rate", bitrate_kbps),
+         ("total-rate", total_rate_kbps), ("joc-objects", joc_objects),
+         ("surround-ex", surround_ex), ("container", container), ("carriage", carriage),
+         ("emdf-profile", emdf_profile), ("block-partition", block_partition),
+         ("dependent-count", dependent_count), ("lfe-owner", lfe_owner)),
+        (("etsi-strict", etsi_strict), ("preflight-only", preflight_only)),
+    )
+    subprocess.run([str(_CLI), "encode", *args, *paths], check=True)
+
+
+def encode_pcm_file(
+    source: str | os.PathLike[str],
+    destination: str | os.PathLike[str],
+    *,
+    channel_layout: str | None = None,
+    channel_order: Sequence[str] | None = None,
+    input_format: str | None = None,
+    sample_rate: int | None = None,
+    joc_layout: int | str | None = None,
+    joc_objects: int | None = None,
+    bitrate_kbps: int | None = None,
+    total_rate_kbps: int | None = None,
+    line_mode_drc_profile: str | None = None,
+    rf_mode_drc_profile: str | None = None,
+    custom_dialnorm: int | None = None,
+    experimental_flat7x: bool = False,
+) -> None:
+    """Encode a WAVE or headerless PCM file through the full native file path.
+
+    With no custom_dialnorm the CLI performs its usual offline loudness measurement.
+    Use Encoder for in-process streaming; this function is for actual filesystem paths.
+    """
+    if isinstance(channel_order, str):
+        raise TypeError("channel_order must be a sequence of individual roles")
+    order = None
+    if channel_order is not None:
+        roles = tuple(channel_order)
+        if any(not isinstance(role, str) or "," in role for role in roles):
+            raise ValueError("channel_order must contain individual role strings")
+        order = ",".join(roles)
+    args = _file_options(
+        (("channel-layout", channel_layout), ("channel-order", order),
+         ("input-format", input_format), ("sample-rate", sample_rate),
+         ("joc-layout", _layout_flag(joc_layout)), ("joc-objects", joc_objects),
+         ("data-rate", bitrate_kbps), ("total-rate", total_rate_kbps),
+         ("line-mode-drc-profile", line_mode_drc_profile),
+         ("rf-mode-drc-profile", rf_mode_drc_profile), ("custom-dialnorm", custom_dialnorm)),
+        (("experimental-flat7x", experimental_flat7x),),
+    )
+    subprocess.run([str(_CLI), "encode-pcm", *args, "--",
                     os.path.abspath(source), os.path.abspath(destination)], check=True)
