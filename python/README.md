@@ -1,4 +1,4 @@
-# JOCForge for Python (candidate)
+# JOCForge for Python
 
 Build from a complete JOCForge checkout on a native host with Rust and Python:
 `python -m pip wheel ./python --no-deps -w dist`. Install the resulting wheel into a new
