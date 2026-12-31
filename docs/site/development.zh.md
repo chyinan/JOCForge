@@ -1,6 +1,6 @@
 # 开发与验证
 
-Rust 2024 工作区将领域逻辑、应用编排和文件读写分开。管线执行应用层准入的计划，提供 CLI、原生 C 和 WASM 入口，验证模块独立。`jocforge --help` 列出参数，`jocforge --version` 打印版本。结构说明见[架构文档](https://github.com/chyinan/JOCForge/blob/main/docs/architecture/ARCHITECTURE.md)。
+Rust 2024 工作区将领域逻辑、应用编排和文件读写分开。管线执行应用层准入的计划，提供 CLI、原生 C 和 WASM 入口，验证模块独立。[Python 接口](python-api.md) 的 PCM 路径直接调用原生 C ABI，完整文件作业使用同版本 CLI。`jocforge --help` 列出参数，`jocforge --version` 打印版本。结构说明见[架构文档](https://github.com/chyinan/JOCForge/blob/main/docs/architecture/ARCHITECTURE.md)。
 
 ```sh
 cargo fmt --all -- --check

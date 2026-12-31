@@ -1,5 +1,5 @@
 site_name: JOCForge documentation
-site_description: Encode ADM BWF programmes to E-AC-3 JOC.
+site_description: Encode ADM BWF or fixed-speaker multichannel PCM to E-AC-3 JOC.
 site_author: JOCForge contributors
 site_url: https://chyinan.github.io/JOCForge/
 repo_name: chyinan/JOCForge
@@ -48,7 +48,7 @@ plugins:
           name: 简体中文
           build: true
           site_name: JOCForge 文档
-          site_description: 将 ADM BWF 母版编码为 E-AC-3 JOC 音轨。
+          site_description: 将 ADM BWF 或固定扬声器布局的多声道 PCM 编码为 E-AC-3 JOC 音轨。
           theme:
             language: zh
           nav_translations:

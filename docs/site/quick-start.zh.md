@@ -26,7 +26,7 @@ DirectSpeakers Bed 可以使用 7.1.2 的扬声器子集，例如单声道 C、�
 
 如果 WAV 保留了未使用的物理轨，CHNA 必须用 `AT_00000000_00` 明确标记这些轨道。编码器只跳过明确标记的轨道，不会根据静音或缺少 CHNA 记录推断轨道未使用。
 
-将 ADM BWF 编码为默认 1024 kbps 的 5.1 音轨。JOCForge 要求绝对路径；`$PWD` 在 PowerShell 和 POSIX shell 中均可用：
+将 ADM BWF 编码为默认 1024 kbps 的 5.1 音轨。ADM 的 `encode` 命令要求绝对路径；`$PWD` 在 PowerShell 和 POSIX shell 中均可用：
 
 ```sh
 jocforge encode "$PWD/input.adm.wav" "$PWD/output.ec3"
@@ -92,7 +92,7 @@ jocforge encode-pcm tone.pcm tone.ec3 --input-format f32le --sample-rate 48000 -
 jocforge encode-pcm - - --channel-layout 7.1.4 --input-format f32le --sample-rate 48000 --custom-dialnorm -24 --line-mode-drc-profile none --rf-mode-drc-profile none < tone.pcm > live.ec3
 ```
 
-Rust 和 C 示例每次提交 256 帧，取完可用的访问单元后再读下一块。最后一块把节目总长补足到 8,193 帧。在源码根目录运行 Rust 示例，或构建动态库后编译 C 示例。
+Python 用户可通过 [`Encoder.push()` 和 `finish()`](python-api.md) 获取完整访问单元及采样时间戳。Rust 和 C 示例每次提交 256 帧，取完可用的访问单元后再读下一块。最后一块把节目总长补足到 8,193 帧。在源码根目录运行 Rust 示例，或构建动态库后编译 C 示例。
 
 ```sh
 cargo run --locked -p jocforge --example encode_speaker_tone -- rust-tone.ec3

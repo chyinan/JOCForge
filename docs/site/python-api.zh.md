@@ -29,7 +29,7 @@ jocforge.encode_adm("mix.adm.wav", "mix.ec3")
 
 输入扬声器布局必须明确选择，不能仅凭声道数区分 7.1 和 5.1.2。支持 5.1、7.1、5.1.2、5.1.4、7.1.2、7.1.4、7.1.6、9.1.4 和 9.1.6。7.1.4 的默认物理顺序为 FL FR FC LFE SL SR BL BR TFL TFR TBL TBR；其他顺序用 `channel_order` 传入角色列表。
 
-`Encoder(layout, *, dialnorm, sample_rate=48000, channel_order=None, joc_layout=3, bitrate_kbps=1024, line_drc="none", rf_drc="none")` 创建实时会话。dialnorm 必须在 −31 到 −1，默认输出 idx3、1024 kbps，line/RF DRC 均为 none。输出重建布局与输入扬声器布局是独立选择；具体可用组合由原生 C ABI 校验。实时接口不支持文件模式的自动响度测量和实验性 Flat7x 显式选择。
+`Encoder(layout, *, dialnorm, sample_rate=48000, channel_order=None, joc_layout=3, bitrate_kbps=1024, line_drc="none", rf_drc="none")` 创建流式编码会话。dialnorm 必须在 −31 到 −1，默认输出 idx3、1024 kbps，line/RF DRC 均为 none。输出重建布局与输入扬声器布局是独立选择；具体可用组合由原生 C ABI 校验。实时接口不支持文件模式的自动响度测量和实验性 Flat7x 显式选择。
 
 对较长输入请按有限大小的块提交，而不是将整段节目放在内存中：
 
