@@ -182,6 +182,9 @@ pub trait RiffDataReader: Send {
         self.len() == 0
     }
 
+    /// Start a new complete read pass for readers with deferred verification.
+    fn begin_pass(&mut self) {}
+
     /// Finish a deferred verification before accepting any results from this pass.
     fn verify_pass(&mut self) -> Result<(), RiffPcm24Error> {
         Ok(())
@@ -431,6 +434,17 @@ impl<'a> ParsedRiffPcm24<'a> {
             return Err(RiffPcm24Error::InvalidInput);
         };
         parse_selected_riff_pcm24_streamed(reader, None)
+    }
+
+    /// Start the encoding pass independently of any earlier metering pass.
+    pub fn begin_source_pass(&self) -> Result<(), RiffPcm24Error> {
+        if let RiffDataWindow::Streamed { reader, .. } = &self.data_payload {
+            reader
+                .lock()
+                .map_err(|_| RiffPcm24Error::InvalidInput)?
+                .begin_pass();
+        }
+        Ok(())
     }
 
     /// Check the actual bytes before caching a measurement or publishing output.
@@ -1122,13 +1136,20 @@ impl RiffDataReader for FileRiffDataReader {
     fn sha256(&mut self) -> Result<[u8; 32], RiffPcm24Error> {
         use sha2::Digest;
         if let Some(expected) = self.expected {
-            self.digest = Some((sha2::Sha256::new(), 0));
+            self.begin_pass();
             return Ok(expected);
         }
         self.digest = Some((sha2::Sha256::new(), 0));
         self.hash_until(self.len)?;
         let (hash, _) = self.digest.take().ok_or(RiffPcm24Error::InvalidInput)?;
         Ok(hash.finalize().into())
+    }
+
+    fn begin_pass(&mut self) {
+        use sha2::Digest;
+        if self.expected.is_some() {
+            self.digest = Some((sha2::Sha256::new(), 0));
+        }
     }
 
     fn verify_pass(&mut self) -> Result<(), RiffPcm24Error> {

@@ -107,3 +107,49 @@ The selected 5.1 path continues through prepare_main_metadata_bodies_for_callbac
 ## Flat7x full-matrix traversal
 
 The serializer consumes each object's point, then its channel rows, then each row's bands. Wash reports the OpenJOC parser uses the same object → point/time slot → channel row → band traversal, with selector 1 selecting seven rows and band_index 0..7 mapping to 1,3,5,7,9,12,15,23. The writer/parser order match is a structural inference; coefficient values and their production rule remain unavailable.
+
+## Native Flat7x output state and publication
+
+Consumers of `OutputOwnerStateReference::canonical_bytes()` should dispatch on
+the NUL-terminated prefix. Native Flat7x uses `Flat7xOutputStateV2\0`. The
+other paths retain `OutputStateV1\0`. This changes state identities and
+receipts that bind them. The encoded I0/D0 bytes retain their existing format.
+
+V2 has these fields in order. Integers are little-endian. Text is a u16 byte
+length followed by UTF-8 bytes.
+
+| Field | Encoding |
+| --- | --- |
+| Profile ID, attempt ID, staging name | Three text values |
+| Provider SHA-256 | 32 bytes |
+| Generation, next source index, published AU count, length | Four u64 values |
+| Ledger entry count | u32 |
+| Ordered pair root | 32 bytes |
+| Finalized, product name | u8 flag, text |
+| Final product SHA-256 | u8 presence flag, then 32 bytes when present |
+
+The initial root is SHA-256 of `Flat7xPairLedgerV1\0`. For each pair in AU
+order, hash the previous 32-byte root followed by the canonical entry.
+The entry contains AU index (u64), offset (u64), length (u32), aggregate
+frame SHA-256 (32 bytes) and CRC residual (u16). V1 embeds the entries
+directly. V2 updates the root once per append. The full ledger remains
+available through `state_json()` and the typed pair ledger. JSON entries
+use `au_index`, `offset`, `length`, `frame_sha256` (lowercase hex) and
+`crc_residual`. The typed `Flat7xAuOutputLedgerEntry` additionally retains
+source and metadata identities, frame lengths and hashes, F13 and EMDF
+evidence, owner generations and both frame CRC residuals. The separate
+final ledger digest still covers `OutputDurableLedgerV1\0`, the u32 count
+and all entries in order. A V1 state digest cannot stand in for a V2 digest.
+
+During batching, `output-provisional-pair.v1` carries `au_index`, `offset`,
+`length` and `durable: false`. The logical owner can advance while the
+pair owner reports only the last verified prefix through `durable_length()`.
+Use that prefix for persistence decisions. A provisional receipt alone
+provides no evidence of a successful write.
+
+The native path commits at 256 pairs or the final partial batch. It checks
+the append offset, writes, flushes, syncs and compares the entire readback
+before accepting the batch. Failure or cancellation abandons the attempt.
+Publication separately checks the full input digest when requested, the
+completed ledger and the staged candidate. The candidate is synced and
+read back before final exposure.

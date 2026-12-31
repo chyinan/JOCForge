@@ -1822,6 +1822,11 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
             cancelled,
         )?
     };
+    // A cache miss consumed the metering digest. A hit skipped metering.
+    // In either case verify the bytes used by the encoder independently.
+    parsed
+        .begin_source_pass()
+        .map_err(EncodeRequestError::Riff)?;
     let selected_lufs_word = measurement.receipt().selected_lufs_word();
     let selected_lufs = f32::from_bits(selected_lufs_word);
     let drc_root = cold_drc_owner_after_measurement(&prepared, measurement.receipt())
