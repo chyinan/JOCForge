@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jocforge"
+dynamic = ["version"]
+description = "JOCForge fixed-speaker PCM encoder and ADM BWF file interface"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+dependencies = ["numpy>=1.23", "cffi>=1.16"]
+
+[project.urls]
+Source = "https://github.com/chyinan/JOCForge"
+
+[tool.setuptools]
+packages = ["jocforge"]
