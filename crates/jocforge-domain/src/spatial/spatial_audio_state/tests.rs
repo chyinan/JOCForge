@@ -41,6 +41,24 @@ fn owner_state_reference_exposes_complete_cold_bytes_without_mutating_machine() 
 }
 
 #[test]
+fn repeated_length_headers_match_individual_encodings() {
+    let rows = [
+        RawBytes::zeroed(4),
+        RawBytes::zeroed(4),
+        RawBytes::zeroed(0),
+        RawBytes::zeroed(3),
+    ];
+    let mut direct = F04StateEncoder::new();
+    direct.encode_tuple_length(rows.len()).unwrap();
+    for row in &rows {
+        direct.encode_bytes(&row.bytes).unwrap();
+    }
+    let mut grouped = F04StateEncoder::new();
+    grouped.encode_raw_tuple(&rows).unwrap();
+    assert_eq!(direct.finish(), grouped.finish());
+}
+
+#[test]
 fn primitive_encoder_matches_every_input_only_case() {
     let _state = SpatialAudioState::new_cold().expect("cold state constructor succeeds");
     let vectors: Value = serde_json::from_slice(

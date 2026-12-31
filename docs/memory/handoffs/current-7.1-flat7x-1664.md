@@ -3,13 +3,17 @@ status: current
 topic: 7.1-flat7x-1664-handoff
 spec: JOCForge
 confidence: package-backed-target
-last_updated: 2026-11-23
+last_updated: 2026-12-31
 tags:
   - handoff
   - AU
   - I0
   - D0
 ---
+
+## 2026-12-31：原生 Flat7x 输入摘要校验
+
+PR #47 的 8193 样本合成 ADM 复现用例在 `b670af13` 上首次运行时完成六对帧校验后返回 `INVALID_INPUT`，复用响度缓存时成功。计量结束后会清除摘要状态。编码开始时必须独立初始化摘要，保留文件末尾的完整校验。`one_callback_cue::expected_input_digest_verifies_cold_and_cached_encodes` 验证冷、热缓存下的输出与默认路径逐字节相同，并检查修改输入后拒绝发布。此用例只覆盖短音频的正确性，不能推断长音频性能。后续由维护者复核。状态格式和批量提交边界见 [公共 API](../../architecture/PUBLIC-API.md#native-flat7x-output-state-and-publication)。
 
 ## 2026-11-23：V2 原生 I0 六档码率
 

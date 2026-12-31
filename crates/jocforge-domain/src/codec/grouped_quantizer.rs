@@ -149,6 +149,24 @@ pub fn pack_block_mantissas(
         }
     }
 
+    pack_ordered(ordered_inputs.into_iter())
+}
+
+/// The frame builders enumerate each channel and bin exactly once in wire order.
+pub(super) fn pack_ordered_mantissas(
+    inputs: &[MantissaBlockItemInput],
+) -> Result<MantissaBlockOutput, MantissaBlockError> {
+    debug_assert!(
+        inputs
+            .windows(2)
+            .all(|p| (p[0].channel, p[0].bin) < (p[1].channel, p[1].bin))
+    );
+    pack_ordered(inputs.iter())
+}
+
+fn pack_ordered<'a>(
+    ordered_inputs: impl ExactSizeIterator<Item = &'a MantissaBlockItemInput>,
+) -> Result<MantissaBlockOutput, MantissaBlockError> {
     let mut items = Vec::with_capacity(ordered_inputs.len());
     for input in ordered_inputs {
         let code = quantize_mantissa(input.coefficient_word, input.decoded_exponent, input.bap)
@@ -217,6 +235,9 @@ pub fn pack_block_mantissas(
     let mut packed_bytes = vec![0_u8; byte_count];
     let mut grouped_packs = Vec::new();
     let mut bit_cursor = 0_u64;
+    let mut pending = 0_u32;
+    let mut pending_bits = 0_u8;
+    let mut output = packed_bytes.iter_mut();
 
     for field in fields.into_iter().flatten() {
         if let Some(bap) = field.grouped_bap {
@@ -227,18 +248,17 @@ pub fn pack_block_mantissas(
                 start_bit: bit_cursor,
             });
         }
-        for source_bit in (0..field.width).rev() {
-            if (field.value >> source_bit) & 1 != 0 {
-                let byte_index = usize::try_from(bit_cursor / 8)
-                    .map_err(|_| MantissaBlockError::BitCountOverflow)?;
-                let bit_in_byte = u8::try_from(bit_cursor % 8)
-                    .map_err(|_| MantissaBlockError::BitCountOverflow)?;
-                packed_bytes[byte_index] |= 1_u8 << (7 - bit_in_byte);
-            }
-            bit_cursor = bit_cursor
-                .checked_add(1)
-                .ok_or(MantissaBlockError::BitCountOverflow)?;
+        // At most seven pending bits plus one 16-bit field fit in the accumulator.
+        pending = (pending << field.width) | u32::from(field.value);
+        pending_bits += field.width;
+        bit_cursor += u64::from(field.width);
+        while pending_bits >= 8 {
+            pending_bits -= 8;
+            *output.next().expect("measured field extent") = (pending >> pending_bits) as u8;
         }
+    }
+    if pending_bits != 0 {
+        *output.next().expect("measured tail extent") = (pending << (8 - pending_bits)) as u8;
     }
 
     Ok(MantissaBlockOutput {

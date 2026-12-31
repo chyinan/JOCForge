@@ -709,6 +709,8 @@ pub fn produce_ac3_audio_block(
 pub struct I0AudioBlockBudgetProbe<'a> {
     masks: PreparedBapFrame,
     parameters: &'a BapParameters,
+    source: &'a SelectedSourceNumericPlan,
+    controls: I0AudioBlockControlPolicy,
     fixed_bits: u32,
     available_bits: u32,
 }
@@ -799,9 +801,36 @@ impl<'a> I0AudioBlockBudgetProbe<'a> {
         Some(Self {
             masks,
             parameters: &plan.bap_parameters,
+            source: plan,
+            controls: first,
             fixed_bits: fixed.receipt().block_bit_lengths().iter().sum(),
             available_bits: budget.available_bits(),
         })
+    }
+
+    /// A mask is valid only for this exact immutable source and its allocation
+    /// controls. A different candidate is safe, but a different mask is not.
+    fn allocation(
+        &self,
+        plan: &SelectedSourceNumericPlan,
+        policy: &I0AudioBlockSeriesPolicy,
+    ) -> Option<super::bap::BapFrame> {
+        let q = policy.blocks[0].candidate_q;
+        if !std::ptr::eq(self.source, plan)
+            || q.value() == 0
+            || policy.blocks.iter().any(|block| {
+                block.candidate_q != q
+                    || block.caller_all_active_fine_zero
+                    || block.fast_gain_codes != self.controls.fast_gain_codes
+                    || block.slow_decay_code != self.controls.slow_decay_code
+                    || block.fast_decay_code != self.controls.fast_decay_code
+                    || block.slow_gain_code != self.controls.slow_gain_code
+                    || block.floor_code != self.controls.floor_code
+            })
+        {
+            return None;
+        }
+        Some(self.masks.allocate(self.parameters, q.value()))
     }
 
     pub fn exceeds_budget(&self, q: I0BapCandidateQ) -> bool {
@@ -841,6 +870,16 @@ pub fn produce_i0_audio_block_series_with_lfe(
     budget: I0AudioBlockSeriesBudget,
     include_lfe: bool,
 ) -> Result<I0AudioBlockSeriesCandidate, I0AudioBlockSeriesError> {
+    produce_i0_audio_block_series_with_probe(numeric_plan, policy, budget, include_lfe, None)
+}
+
+pub fn produce_i0_audio_block_series_with_probe(
+    numeric_plan: &NumericPlanReceipt<'_, SelectedSourceNumericPlan>,
+    policy: I0AudioBlockSeriesPolicy,
+    budget: I0AudioBlockSeriesBudget,
+    include_lfe: bool,
+    probe: Option<&I0AudioBlockBudgetProbe<'_>>,
+) -> Result<I0AudioBlockSeriesCandidate, I0AudioBlockSeriesError> {
     let plan = numeric_plan.plan();
     if plan.bap_provider_sha256 != plan.bap_parameters.provider_sha256() {
         return Err(I0AudioBlockSeriesError::BapProviderIdentityMismatch);
@@ -861,6 +900,7 @@ pub fn produce_i0_audio_block_series_with_lfe(
         ));
     }
 
+    let allocation = probe.and_then(|probe| probe.allocation(plan, &policy));
     let mut blocks = Vec::with_capacity(I0_AUDIO_BLOCK_COUNT);
     let mut block_bit_lengths = [0_u32; I0_AUDIO_BLOCK_COUNT];
     let mut previous_fullband_exponents: Option<[[u8; FULLBAND_ENDMANT]; FULLBAND_CHANNEL_COUNT]> =
@@ -1032,21 +1072,54 @@ pub fn produce_i0_audio_block_series_with_lfe(
             }
         };
 
-        let mut fullband_bap_rows = Vec::with_capacity(FULLBAND_CHANNEL_COUNT);
-        for channel in 0..FULLBAND_CHANNEL_COUNT {
-            let q = block_policy.candidate_q.value();
-            let row = allocate_bap_row_with_parameters(
+        let (fullband_bap_rows, lfe_bap) = if let Some(frame) = &allocation {
+            let block = &frame.blocks()[block_index];
+            (*block.fullband_rows(), *block.lfe_row())
+        } else {
+            let mut fullband_bap_rows = Vec::with_capacity(FULLBAND_CHANNEL_COUNT);
+            for channel in 0..FULLBAND_CHANNEL_COUNT {
+                let q = block_policy.candidate_q.value();
+                let row = allocate_bap_row_with_parameters(
+                    plan.bap_parameters.as_ref(),
+                    &BapRowInput {
+                        decoded_exponents: &exponent_plan.fullband[channel].decoded_exponents,
+                        end_exclusive: FULLBAND_ENDMANT,
+                        candidate: q,
+                        slow_decay_code: block_policy.slow_decay_code,
+                        fast_decay_code: block_policy.fast_decay_code,
+                        slow_gain_code: block_policy.slow_gain_code,
+                        db_per_bit_code: plan.db_per_bit_codes[block_index],
+                        floor_code: block_policy.floor_code,
+                        fast_gain_code: block_policy.fast_gain_codes[channel],
+                        caller_all_active_fine_zero: block_policy.caller_all_active_fine_zero,
+                        profile: BapProfileInput {
+                            sample_rate_hz: AC3_SAMPLE_RATE_HZ,
+                            coupling: false,
+                            delta: false,
+                            aht: false,
+                        },
+                    },
+                )?
+                .try_into()
+                .map_err(|_| I0AudioBlockSeriesError::BitCountOverflow)?;
+                fullband_bap_rows.push(row);
+            }
+            let fullband_bap_rows: [[u8; FULLBAND_ENDMANT]; FULLBAND_CHANNEL_COUNT] =
+                fullband_bap_rows
+                    .try_into()
+                    .map_err(|_| I0AudioBlockSeriesError::BitCountOverflow)?;
+            let lfe_bap: [u8; LFE_ENDMANT] = allocate_bap_row_with_parameters(
                 plan.bap_parameters.as_ref(),
                 &BapRowInput {
-                    decoded_exponents: &exponent_plan.fullband[channel].decoded_exponents,
-                    end_exclusive: FULLBAND_ENDMANT,
-                    candidate: q,
+                    decoded_exponents: &lfe_exponents,
+                    end_exclusive: LFE_ENDMANT,
+                    candidate: block_policy.candidate_q.value(),
                     slow_decay_code: block_policy.slow_decay_code,
                     fast_decay_code: block_policy.fast_decay_code,
                     slow_gain_code: block_policy.slow_gain_code,
                     db_per_bit_code: plan.db_per_bit_codes[block_index],
                     floor_code: block_policy.floor_code,
-                    fast_gain_code: block_policy.fast_gain_codes[channel],
+                    fast_gain_code: block_policy.fast_gain_codes[FULLBAND_CHANNEL_COUNT],
                     caller_all_active_fine_zero: block_policy.caller_all_active_fine_zero,
                     profile: BapProfileInput {
                         sample_rate_hz: AC3_SAMPLE_RATE_HZ,
@@ -1058,35 +1131,9 @@ pub fn produce_i0_audio_block_series_with_lfe(
             )?
             .try_into()
             .map_err(|_| I0AudioBlockSeriesError::BitCountOverflow)?;
-            fullband_bap_rows.push(row);
-        }
-        let fullband_bap_rows: [[u8; FULLBAND_ENDMANT]; FULLBAND_CHANNEL_COUNT] = fullband_bap_rows
-            .try_into()
-            .map_err(|_| I0AudioBlockSeriesError::BitCountOverflow)?;
-        let lfe_bap: [u8; LFE_ENDMANT] = allocate_bap_row_with_parameters(
-            plan.bap_parameters.as_ref(),
-            &BapRowInput {
-                decoded_exponents: &lfe_exponents,
-                end_exclusive: LFE_ENDMANT,
-                candidate: block_policy.candidate_q.value(),
-                slow_decay_code: block_policy.slow_decay_code,
-                fast_decay_code: block_policy.fast_decay_code,
-                slow_gain_code: block_policy.slow_gain_code,
-                db_per_bit_code: plan.db_per_bit_codes[block_index],
-                floor_code: block_policy.floor_code,
-                fast_gain_code: block_policy.fast_gain_codes[FULLBAND_CHANNEL_COUNT],
-                caller_all_active_fine_zero: block_policy.caller_all_active_fine_zero,
-                profile: BapProfileInput {
-                    sample_rate_hz: AC3_SAMPLE_RATE_HZ,
-                    coupling: false,
-                    delta: false,
-                    aht: false,
-                },
-            },
-        )?
-        .try_into()
-        .map_err(|_| I0AudioBlockSeriesError::BitCountOverflow)?;
 
+            (fullband_bap_rows, lfe_bap)
+        };
         let coefficients = &source_coefficients.fullband_words;
         let mut fullband_coefficients = [[0.0_f32; FULLBAND_ENDMANT]; FULLBAND_CHANNEL_COUNT];
         for channel in 0..FULLBAND_CHANNEL_COUNT {
@@ -2271,7 +2318,19 @@ mod i0_audio_block_series_tests {
                 for block in &mut policy.blocks {
                     block.candidate_q = q;
                 }
-                match produce_i0_audio_block_series(&receipt, policy, budget) {
+                assert!(probe.allocation(receipt.plan(), &policy).is_some());
+                let reference = produce_i0_audio_block_series(&receipt, policy, budget);
+                assert_eq!(
+                    super::produce_i0_audio_block_series_with_probe(
+                        &receipt,
+                        policy,
+                        budget,
+                        true,
+                        Some(&probe)
+                    ),
+                    reference
+                );
+                match reference {
                     Ok(_) => {
                         fit = true;
                         assert!(!probe.exceeds_budget(q));
@@ -2284,6 +2343,13 @@ mod i0_audio_block_series_tests {
                 }
             }
             assert!(fit && exceeded);
+            let mut changed = policy;
+            changed.blocks[0].floor_code = 6;
+            assert!(probe.allocation(receipt.plan(), &changed).is_none());
+            assert!(probe.allocation(&numeric_plan(), &policy).is_none());
+            changed = policy;
+            changed.blocks[0].candidate_q = I0BapCandidateQ::new(0).unwrap();
+            assert!(probe.allocation(receipt.plan(), &changed).is_none());
         }
     }
 

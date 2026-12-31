@@ -21,7 +21,7 @@ pub use jocforge_domain::profile::Flat7xSourceGeneration;
 pub use jocforge_domain::publication::{
     Flat7xAuAppendProposal, Flat7xAuAttemptRetirement, Flat7xAuOutputAfterProposal,
     Flat7xAuOutputOwner, Flat7xAuSourceReceiptInput, Flat7xElementaryStreamStageProposal,
-    Flat7xStreamVerifier,
+    Flat7xStreamVerifier, PendingFlat7xBatch,
 };
 
 use crate::flat7x_pair_source::Flat7xPairAccessUnitCandidate;

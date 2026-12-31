@@ -540,3 +540,70 @@ fn extended_beds_match_explicit_fixed_objects() {
         assert!(actual == reference, "{bed:?}");
     }
 }
+
+#[test]
+fn expected_input_digest_verifies_cold_and_cached_encodes() {
+    use jocforge_io::pcm::riff_pcm24::{FileRiffDataReader, RiffDataReader};
+
+    let bed = ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltm", "Rtm"];
+    let active = [
+        "L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltm", "Rtm", "TopL", "TopR", "RearL",
+        "RearR",
+    ];
+    let fixed = [
+        ("TopL", [0, 0, 32767]),
+        ("TopR", [32767, 0, 32767]),
+        ("RearL", [0, 32767, 32767]),
+        ("RearR", [32767, 32767, 32767]),
+    ];
+    let mut wave = synthetic_adm::cue_with_fixed_objects(8193, false, &bed, &active, &fixed);
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cue.adm.wav");
+    fs::write(&input, &wave).unwrap();
+    let digest = FileRiffDataReader::open(&input).unwrap().sha256().unwrap();
+    let mut expected = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        write!(expected, "{byte:02x}").unwrap();
+    }
+    let encode = |name: &str, cache: &str, verify: bool, hit: bool, success: bool| {
+        let attempt = dir.path().join(name);
+        fs::create_dir(&attempt).unwrap();
+        let output = attempt.join("cue.candidate.ec3");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_jocforge"));
+        command
+            .arg("encode")
+            .arg(&input)
+            .arg(&output)
+            .args(["--joc-layout", "flat7x", "--total-rate", "1024"])
+            .env("JOCFORGE_CACHE_DIR", dir.path().join(cache));
+        if verify {
+            command.arg("--expected-input-sha256").arg(&expected);
+        }
+        let run = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.success(), success, "{name}: {stderr}");
+        assert_eq!(
+            stderr.contains("Loudness cache hit"),
+            hit,
+            "{name}: {stderr}"
+        );
+        assert_eq!(output.exists(), success, "{name}: {stderr}");
+        if !success {
+            assert!(
+                stderr.contains("SOURCE_SHA256_MISMATCH"),
+                "{name}: {stderr}"
+            );
+        }
+        success.then(|| fs::read(output).unwrap())
+    };
+    let reference = encode("default", "reference", false, false, true);
+    assert_eq!(encode("cold", "cache", true, false, true), reference);
+    assert_eq!(encode("warm", "cache", true, true, true), reference);
+
+    // Keep the claimed identity and layout, but change the bytes behind the cache key.
+    *wave.last_mut().unwrap() ^= 1;
+    fs::write(&input, wave).unwrap();
+    encode("bad-cold", "empty", true, false, false);
+    encode("bad-warm", "cache", true, true, false);
+}

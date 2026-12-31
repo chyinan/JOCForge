@@ -1088,76 +1088,86 @@ fn finish_spatial_production_callback(
         .map(f32::from_bits)
         .collect::<Vec<_>>();
     let control38_rows = source_snapshot.control38_rows().to_vec();
-    let spatial_control_after = spatial_control
-        .propose_callback_after(
+
+    let make_control = || {
+        spatial_control
+            .prepare_callback_after(
+                transaction_id.clone(),
+                SpatialControlAfterStateParts {
+                    callback_index,
+                    callback_phase,
+                    source_cursor_samples: parts.source_cursor,
+                    normal_callbacks: parts.normal_callbacks,
+                    source_pcm_bits: parts.source_pcm_rows.into_iter().flatten().collect(),
+                    control38_rows,
+                    regular_raw_history_bits: parts.regular_raw_history_bits,
+                    previous_current_rows_bits: parts.current_rows_bits.into(),
+                    diffusion_tails: parts.diffusion_after.into_iter().collect(),
+                    reader_target_state,
+                    projection: spatial_control_projection,
+                },
+                frontend.frontend.current_features,
+            )
+            .map_err(SpatialProductionCallbackError::SpatialControl)
+    };
+
+    let make_audio = || {
+        let lfe_host_id = HostId::new(lfe_host.value())
+            .map_err(|_| SpatialProductionCallbackError::CallbackIdentity)?;
+        let lfe_input = DirectLfeInputView::try_from_spatial_control_host(
+            SpatialControlMachine::lfe_ingress_authority(),
+            transaction_id.programme_id().clone(),
+            transaction_id.attempt_id(),
             transaction_id.clone(),
-            SpatialControlAfterStateParts {
-                callback_index,
-                callback_phase,
-                source_cursor_samples: parts.source_cursor,
-                normal_callbacks: parts.normal_callbacks,
-                source_pcm_rows: parts.source_pcm_rows,
-                control38_rows,
-                regular_raw_history_bits: parts.regular_raw_history_bits,
-                previous_current_rows_bits: parts.current_rows_bits,
-                diffusion_tails: parts.diffusion_after.into_iter().collect(),
-                reader_target_state,
-                projection: spatial_control_projection,
-            },
-            frontend.frontend.current_features,
-            reader_target_receipt,
-            reader_target_controls,
+            callback_index,
+            callback_phase,
+            spatial_control.profile(),
+            spatial_control,
+            lfe_host_id,
+            lfe_samples,
         )
-        .map_err(SpatialProductionCallbackError::SpatialControl)?;
+        .map_err(|error| SpatialProductionCallbackError::DirectLfe(error.code()))?;
+        let lfe_stage = produce_direct_lfe_stage(
+            spatial_audio,
+            &spatial_audio_join,
+            &spatial_control_join,
+            spatial_control,
+            callback_phase,
+            lfe_input,
+        )
+        .map_err(|error| SpatialProductionCallbackError::DirectLfe(error.code()))?;
+        let (component_stage, component_rows) = spatial_audio_component.into_parts();
+        let type10 = assemble_type10(
+            &spatial_audio_join,
+            callback_phase,
+            component_stage,
+            lfe_stage,
+        )
+        .map_err(|error| SpatialProductionCallbackError::Type10(error.code()))?;
 
-    let lfe_host_id = HostId::new(lfe_host.value())
-        .map_err(|_| SpatialProductionCallbackError::CallbackIdentity)?;
-    let lfe_input = DirectLfeInputView::try_from_spatial_control_host(
-        SpatialControlMachine::lfe_ingress_authority(),
-        transaction_id.programme_id().clone(),
-        transaction_id.attempt_id(),
-        transaction_id.clone(),
-        callback_index,
-        callback_phase,
-        spatial_control.profile(),
-        spatial_control,
-        lfe_host_id,
-        lfe_samples,
-    )
-    .map_err(|error| SpatialProductionCallbackError::DirectLfe(error.code()))?;
-    let lfe_stage = produce_direct_lfe_stage(
-        spatial_audio,
-        &spatial_audio_join,
-        &spatial_control_join,
-        spatial_control,
-        callback_phase,
-        lfe_input,
-    )
-    .map_err(|error| SpatialProductionCallbackError::DirectLfe(error.code()))?;
-    let (component_stage, component_rows) = spatial_audio_component.into_parts();
-    let type10 = assemble_type10(
-        &spatial_audio_join,
-        callback_phase,
-        component_stage,
-        lfe_stage,
-    )
-    .map_err(|error| SpatialProductionCallbackError::Type10(error.code()))?;
-
-    let attempt_binding = spatial_control_after
-        .reader_target_receipt()
-        .map(|_| ReaderAttemptBinding::new(reader_attempt, reader_attempt))
-        .transpose()
+        let attempt_binding = reader_target_receipt
+            .as_ref()
+            .map(|_| ReaderAttemptBinding::new(reader_attempt, reader_attempt))
+            .transpose()
+            .map_err(|error| {
+                SpatialProductionCallbackError::SpatialAudioComposition(error.code())
+            })?;
+        let spatial_audio_callback = stage_spatial_audio_callback(
+            spatial_audio,
+            spatial_audio_join,
+            callback_phase,
+            type10,
+            reader_target_receipt.as_ref(),
+            attempt_binding,
+            spatial_audio_joc_providers,
+        )
         .map_err(|error| SpatialProductionCallbackError::SpatialAudioComposition(error.code()))?;
-    let spatial_audio_callback = stage_spatial_audio_callback(
-        spatial_audio,
-        spatial_audio_join,
-        callback_phase,
-        type10,
-        spatial_control_after.reader_target_receipt(),
-        attempt_binding,
-        spatial_audio_joc_providers,
-    )
-    .map_err(|error| SpatialProductionCallbackError::SpatialAudioComposition(error.code()))?;
+        Ok::<_, SpatialProductionCallbackError>((spatial_audio_callback, component_rows))
+    };
+    let (control, audio) = crate::join_dsp_tasks(make_control, make_audio);
+    let spatial_control_after =
+        control?.with_reader_target(reader_target_receipt, reader_target_controls);
+    let (spatial_audio_callback, component_rows) = audio?;
     let (spatial_audio_after, spatial_audio_outcome) = spatial_audio_callback.into_parts();
 
     Ok(SpatialProductionCallbackProposal {
@@ -1232,30 +1242,26 @@ fn finish_meter_spatial_production_callback(
         }
         let control38_rows = source_snapshot.control38_rows().to_vec();
         spatial_control
-            .propose_callback_after(
+            .prepare_callback_after(
                 transaction_id.clone(),
                 SpatialControlAfterStateParts {
                     callback_index: transaction_id.callback_index(),
                     callback_phase,
                     source_cursor_samples: projection.source_cursor,
                     normal_callbacks: source_snapshot.normal_callbacks(),
-                    source_pcm_rows: projection.previous_pcm_rows,
+                    source_pcm_bits: projection.previous_pcm_rows,
                     control38_rows,
                     regular_raw_history_bits: current_regular_raw_history(&frontend.frontend),
-                    previous_current_rows_bits: projection
-                        .previous_current_rows
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
+                    previous_current_rows_bits: projection.previous_current_rows,
                     diffusion_tails: diffusion_after,
                     reader_target_state,
                     projection: spatial_control_projection,
                 },
                 frontend.frontend.current_features,
-                reader_target_receipt,
-                reader_target_controls,
             )
+            .map(|prepared| {
+                prepared.with_reader_target(reader_target_receipt, reader_target_controls)
+            })
             .map_err(SpatialProductionCallbackError::SpatialControl)
     };
     let make_audio = || {
@@ -1496,29 +1502,18 @@ fn flatten_target_xyz(xyz: [[u32; 3]; 15]) -> [u32; 45] {
 fn installed48_bits(
     frontend: &SpatialProductionFrontend,
 ) -> Result<Vec<u32>, SpatialProductionCallbackError> {
-    let rows = frontend
-        .spatial_audio
-        .source_axis()
-        .source_ids()
-        .iter()
-        .copied()
-        .map(|source| {
-            frontend
-                .spatial_audio
-                .source_samples(source)
-                .ok_or(SpatialProductionCallbackError::CallbackIdentity)
-                .map(|samples| {
-                    samples
-                        .iter()
-                        .map(|sample| sample.to_bits())
-                        .collect::<Vec<_>>()
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if rows.iter().any(|row| row.len() != 3_072) {
-        return Err(SpatialProductionCallbackError::CallbackIdentity);
+    let audio = &frontend.spatial_audio;
+    let mut bits = Vec::with_capacity(audio.sample_count());
+    for &source in audio.source_axis().source_ids() {
+        let samples = audio
+            .source_samples(source)
+            .ok_or(SpatialProductionCallbackError::CallbackIdentity)?;
+        if samples.len() != 3072 {
+            return Err(SpatialProductionCallbackError::CallbackIdentity);
+        }
+        bits.extend(samples.iter().map(|sample| sample.to_bits()));
     }
-    Ok(rows.into_iter().flatten().collect())
+    Ok(bits)
 }
 
 #[cfg(test)]

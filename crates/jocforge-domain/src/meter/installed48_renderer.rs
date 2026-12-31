@@ -100,15 +100,15 @@ pub struct MeterInstalled48State {
     active_source_ids: Arc<[crate::timeline::CodecSourceIndex]>,
     callback_index: MeterCallbackIndex,
     source_cursor: AdmSampleIndex,
-    previous_pcm_rows: Vec<Vec<u32>>,
-    previous_current_rows: Vec<Vec<u32>>,
+    previous_pcm_rows: Arc<[u32]>,
+    previous_current_rows: Arc<[u32]>,
     diffusion_states: BTreeMap<u8, DiffusionTailState>,
 }
 
 pub(crate) struct Installed48AfterStateProjection {
     pub(crate) source_cursor: AdmSampleIndex,
-    pub(crate) previous_pcm_rows: Vec<Vec<u32>>,
-    pub(crate) previous_current_rows: Vec<Vec<u32>>,
+    pub(crate) previous_pcm_rows: Arc<[u32]>,
+    pub(crate) previous_current_rows: Arc<[u32]>,
     pub(crate) diffusion_states: BTreeMap<u8, DiffusionTailState>,
 }
 
@@ -124,14 +124,16 @@ impl MeterInstalled48State {
                 .into(),
             callback_index: MeterCallbackIndex::new(0),
             source_cursor: AdmSampleIndex::new(0),
-            previous_pcm_rows: zero_rows(
-                METER_INSTALLED48_HOST_ROWS,
-                METER_INSTALLED48_FRAME_SAMPLES,
-            ),
-            previous_current_rows: zero_rows(
-                METER_INSTALLED48_ROWS,
-                METER_INSTALLED48_FRAME_SAMPLES,
-            ),
+            previous_pcm_rows: vec![
+                0;
+                METER_INSTALLED48_HOST_ROWS * METER_INSTALLED48_FRAME_SAMPLES
+            ]
+            .into(),
+            previous_current_rows: vec![
+                0;
+                METER_INSTALLED48_ROWS * METER_INSTALLED48_FRAME_SAMPLES
+            ]
+            .into(),
             diffusion_states: BTreeMap::new(),
         }
     }
@@ -166,8 +168,9 @@ impl MeterInstalled48State {
             active_source_ids,
             callback_index: MeterCallbackIndex::new(0),
             source_cursor: AdmSampleIndex::new(0),
-            previous_pcm_rows: zero_rows(physical_row_count, METER_INSTALLED48_FRAME_SAMPLES),
-            previous_current_rows: zero_rows(active_source_count, METER_INSTALLED48_FRAME_SAMPLES),
+            previous_pcm_rows: vec![0; physical_row_count * METER_INSTALLED48_FRAME_SAMPLES].into(),
+            previous_current_rows: vec![0; active_source_count * METER_INSTALLED48_FRAME_SAMPLES]
+                .into(),
             diffusion_states: BTreeMap::new(),
         })
     }
@@ -273,12 +276,6 @@ pub fn stage_meter_installed48(
     if controls.iter().any(|control| control.mute != 0) {
         return Err(MeterInstalled48Error::ControlDomain);
     }
-    let previous_pcm_bits = before
-        .previous_pcm_rows
-        .iter()
-        .flatten()
-        .copied()
-        .collect::<Vec<_>>();
     let diffusion_before = regular_rows
         .iter()
         .map(|host| before.diffusion_states.get(host))
@@ -289,7 +286,7 @@ pub fn stage_meter_installed48(
     };
     let rendered = render_installed48(Installed48RenderInput {
         current_pcm_rows: input.raw_pcm_rows,
-        previous_pcm_bits: &previous_pcm_bits,
+        previous_pcm_bits: &before.previous_pcm_rows,
         controls: &controls,
         activity: &activity,
         membership_route: input.membership_route,
@@ -303,12 +300,6 @@ pub fn stage_meter_installed48(
             diffusion_states.insert(regular_rows[tail], state);
         }
     }
-    let previous_current_rows = rendered
-        .current_rows_bits
-        .chunks_exact(METER_INSTALLED48_FRAME_SAMPLES)
-        .map(<[u32]>::to_vec)
-        .collect();
-
     let next_callback = before
         .callback_index
         .value()
@@ -329,8 +320,8 @@ pub fn stage_meter_installed48(
         active_source_ids: Arc::clone(&before.active_source_ids),
         callback_index: MeterCallbackIndex::new(next_callback),
         source_cursor: AdmSampleIndex::new(next_cursor),
-        previous_pcm_rows: input.raw_pcm_rows.to_vec(),
-        previous_current_rows,
+        previous_pcm_rows: input.raw_pcm_rows.iter().flatten().copied().collect(),
+        previous_current_rows: rendered.current_rows_bits.into(),
         diffusion_states,
     };
     Ok(MeterInstalled48Proposal {
@@ -436,8 +427,10 @@ fn validate_input(
         })
         || input.activity.quiet_regular_rows().len()
             != input.source_map.physical_to_global_source().len()
-        || before.previous_pcm_rows.len() != before.physical_row_count
-        || before.previous_current_rows.len() != before.active_source_ids.len()
+        || before.previous_pcm_rows.len()
+            != before.physical_row_count * METER_INSTALLED48_FRAME_SAMPLES
+        || before.previous_current_rows.len()
+            != before.active_source_ids.len() * METER_INSTALLED48_FRAME_SAMPLES
     {
         return Err(MeterInstalled48Error::InputShape);
     }
@@ -519,10 +512,6 @@ fn regular_controls(
             })
         })
         .collect()
-}
-
-fn zero_rows(row_count: usize, sample_count: usize) -> Vec<Vec<u32>> {
-    (0..row_count).map(|_| vec![0; sample_count]).collect()
 }
 
 #[cfg(all(test, feature = "test-support"))]

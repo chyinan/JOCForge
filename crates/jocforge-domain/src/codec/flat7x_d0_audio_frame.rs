@@ -3,8 +3,8 @@
 
 use super::{
     bap::{
-        BapError, FLAT7X_D0_BAP_BLOCK_COUNT, FLAT7X_D0_BAP_CHANNEL_COUNT, Flat7xD0BapFrame,
-        Flat7xD0BapFrameInput, Flat7xD0BapParameters, Flat7xD0BapSearch,
+        BapError, FLAT7X_D0_BAP_BLOCK_COUNT, FLAT7X_D0_BAP_CHANNEL_COUNT, Flat7xD0BapFrameInput,
+        Flat7xD0BapParameters, Flat7xD0BapSearch,
     },
     bitio::{FrameBitCursor, FrameBitWriter, FrameBitWriterError},
     d0_frame_assembler::{
@@ -16,8 +16,8 @@ use super::{
     emdf_skip_field::{D0EmdfSkipFieldWriteError, flat7x_d0_block2_skipfld_bit_length},
     flat7x_d0_audio_block::{
         FLAT7X_D0_DEFAULT_FAST_GAIN_CODE, Flat7xD0AudioBlockCandidate, Flat7xD0AudioBlockError,
-        Flat7xD0AudioBlockInput, Flat7xD0AudioBlockReceipt, measure_flat7x_d0_audio_block_bit_cost,
-        write_flat7x_d0_audio_block,
+        Flat7xD0AudioBlockInput, Flat7xD0AudioBlockReceipt, measure_block_prefix,
+        measure_d0_counts, write_flat7x_d0_audio_block,
     },
     flat7x_d0_exponents::Flat7xD0ExponentRow,
     flat7x_d0_frame_controls::{
@@ -158,9 +158,9 @@ impl From<FrameBitWriterError> for Flat7xD0AudioFrameError {
 
 /// Produces the maximum allocated-bit D0 frame candidate that fits the complete frame.
 ///
-/// The search binds `q` to the exact frame-level SNR codes, computes a fresh six-block BAP frame,
+/// The search binds `q` to the exact frame-level SNR codes, counts allocations per block,
 /// bounds q with the unpadded cost, then applies the actual mantissa quantizer
-/// and frame writer only to candidates that can beat the current best. Candidate zero remains a
+/// and frame writer only to the best fit, retrying if rejected. Candidate zero remains a
 /// valid raw syntax vector with zero BAP but is excluded from usable audio candidates. Exact grouped costs
 /// are compared in descending q order, so equal costs keep the higher q. The D0 frame
 /// assembler validates BSI, audfrm, skip-field, zero-filled auxbits, exact extent, and CRC2. This
@@ -185,8 +185,6 @@ pub fn produce_flat7x_d0_audio_frame(
     let maximum_content_bits = (u32::from(input.target.d0().frame_bytes()) * 8)
         .checked_sub(D0_CRC2_FIELD_BITS + 1)
         .ok_or(Flat7xD0AudioFrameError::NoFittingAllocationCandidate)?;
-    let mut best_candidate = None;
-    let mut best_content_bits = 0_u32;
 
     let search = Flat7xD0BapSearch::prepare(
         input.bap_parameters,
@@ -204,6 +202,21 @@ pub fn produce_flat7x_d0_audio_frame(
     )?;
 
     let fixed_frame_bits = bsi_bit_length + FLAT7X_D0_AUDIO_FRAME_CONTROL_BITS + skipfield_bits;
+    let strategy =
+        super::flat7x_d0_exponents::D0ExponentStrategy::for_rate(input.target.d0().rate());
+    let mut prefixes = [0; FLAT7X_D0_BAP_BLOCK_COUNT];
+    for (index, prefix) in prefixes.iter_mut().enumerate() {
+        *prefix = measure_block_prefix(
+            &input.exponent_rows_by_block[index],
+            input.dynamic_range_codes[index],
+            strategy,
+        )
+        .map_err(|error| Flat7xD0AudioFrameError::AudioBlock {
+            block_index: index as u8,
+            error,
+        })?;
+    }
+    let measure = |q| measure_candidate(&search, q, &prefixes, fixed_frame_bits);
     let monotone = search.allocations_are_monotone();
     // The fractional cost of one BAP bin is monotone (0, 5/3, 7/3, 3, 7/2, ...).
     // Search that lower bound; exact grouped costs can drop at group boundaries.
@@ -212,7 +225,7 @@ pub fn produce_flat7x_d0_audio_frame(
         let mut low = 0;
         while low < largest_q {
             let q = low + (largest_q - low).div_ceil(2);
-            let cost = measure_candidate(input, &search.allocate(q), fixed_frame_bits)?;
+            let cost = measure(q)?;
             if cost.unpadded_sixths <= maximum_content_bits * 6 {
                 low = q;
             } else {
@@ -220,30 +233,36 @@ pub fn produce_flat7x_d0_audio_frame(
             }
         }
     }
-    for raw_q in (1..=largest_q).rev() {
+    // Rank by used bits, then q. A rejected winner lowers the exclusive
+    // ceiling so the next search can still choose a smaller q at equal cost.
+    let mut ceiling = (u32::MAX, u16::MAX);
+    loop {
+        let mut best = None;
+        let mut best_bits = 0;
+        for q in (1..=largest_q).rev() {
+            let cost = measure(q)?;
+            // Per block, at most two empty BAP 1 slots, two BAP 2 slots, and one
+            // BAP 4 slot add 20 + 28 + 21 sixths to the unpadded cost.
+            if monotone && cost.unpadded_sixths + 6 * 69 <= best_bits * 6 {
+                break;
+            }
+            if cost.mantissa_bits == 0
+                || cost.content_bits > maximum_content_bits
+                || (cost.content_bits, q) >= ceiling
+                || cost.content_bits <= best_bits
+            {
+                continue;
+            }
+            best_bits = cost.content_bits;
+            best = Some((q, cost.mantissa_bits));
+        }
+        let (raw_q, allocated_mantissa_bits) =
+            best.ok_or(Flat7xD0AudioFrameError::NoFittingAllocationCandidate)?;
+        ceiling = (best_bits, raw_q);
         let candidate = Flat7xD0AllocationCandidateQ::new(raw_q)
             .ok_or(Flat7xD0AudioFrameError::NoFittingAllocationCandidate)?;
         let bap_frame = search.allocate(raw_q);
-        let cost = measure_candidate(input, &bap_frame, fixed_frame_bits)?;
-        // Per block, at most two empty BAP 1 slots, two BAP 2 slots, and one
-        // BAP 4 slot add 20 + 28 + 21 sixths to the unpadded cost.
-        if monotone && cost.unpadded_sixths + 6 * 69 <= best_content_bits * 6 {
-            break;
-        }
-        if cost.mantissa_bits == 0 {
-            continue;
-        }
-        let frame_controls = Flat7xD0AudioFrameControlPolicy::with_strategy(
-            candidate,
-            super::flat7x_d0_exponents::D0ExponentStrategy::for_rate(input.target.d0().rate()),
-        );
-        let candidate_content_bits = cost.content_bits;
-        let allocated_mantissa_bits = cost.mantissa_bits;
-        if candidate_content_bits > maximum_content_bits
-            || candidate_content_bits <= best_content_bits
-        {
-            continue;
-        }
+        let frame_controls = Flat7xD0AudioFrameControlPolicy::with_strategy(candidate, strategy);
 
         let mut block_candidates = Vec::with_capacity(FLAT7X_D0_BAP_BLOCK_COUNT);
         let mut candidate_rejected = false;
@@ -335,8 +354,7 @@ pub fn produce_flat7x_d0_audio_frame(
                 Err(error) => return Err(Flat7xD0AudioFrameError::FrameAssembly(error)),
             }
         };
-        best_content_bits = candidate_content_bits;
-        best_candidate = Some(Flat7xD0AudioFrameCandidate {
+        return Ok(Flat7xD0AudioFrameCandidate {
             frame_bytes,
             receipt: Flat7xD0AudioFrameReceipt {
                 allocation_candidate: candidate,
@@ -347,8 +365,6 @@ pub fn produce_flat7x_d0_audio_frame(
             },
         });
     }
-
-    best_candidate.ok_or(Flat7xD0AudioFrameError::NoFittingAllocationCandidate)
 }
 
 struct FrameCandidateCost {
@@ -358,37 +374,21 @@ struct FrameCandidateCost {
 }
 
 fn measure_candidate(
-    input: &Flat7xD0AudioFrameInput<'_>,
-    bap_frame: &Flat7xD0BapFrame,
+    search: &Flat7xD0BapSearch<'_>,
+    q: u16,
+    prefixes: &[u32; FLAT7X_D0_BAP_BLOCK_COUNT],
     fixed_frame_bits: u32,
 ) -> Result<FrameCandidateCost, Flat7xD0AudioFrameError> {
-    let candidate = Flat7xD0AllocationCandidateQ::new(bap_frame.candidate())
-        .ok_or(Flat7xD0AudioFrameError::NoFittingAllocationCandidate)?;
-    let frame_controls = Flat7xD0AudioFrameControlPolicy::with_strategy(
-        candidate,
-        super::flat7x_d0_exponents::D0ExponentStrategy::for_rate(input.target.d0().rate()),
-    );
     let mut grouping_padding_sixths = 0;
     let mut block_audio_bits = 0_u32;
     let mut allocated_mantissa_bits = 0_u32;
-    for block_index in 0..FLAT7X_D0_BAP_BLOCK_COUNT {
-        let index_value = u8::try_from(block_index)
-            .map_err(|_| Flat7xD0AudioFrameError::NoFittingAllocationCandidate)?;
-        let block_input = Flat7xD0AudioBlockInput {
-            block_index: Flat7xD0AudioBlockIndex::new(index_value)
-                .ok_or(Flat7xD0AudioFrameError::NoFittingAllocationCandidate)?,
-            spectrum: &input.spectrum_by_block[usize::from(index_value)],
-            exponent_rows: &input.exponent_rows_by_block[usize::from(index_value)],
-            bap_frame,
-            frame_control_policy: frame_controls,
-            dynamic_range_code: input.dynamic_range_codes[usize::from(index_value)],
-        };
-        let block_cost = measure_flat7x_d0_audio_block_bit_cost(&block_input).map_err(|error| {
-            Flat7xD0AudioFrameError::AudioBlock {
+    for (index, counts) in search.counts(q).into_iter().enumerate() {
+        let index_value = index as u8;
+        let block_cost = measure_d0_counts(counts.map(u32::from), prefixes[index], index_value)
+            .map_err(|error| Flat7xD0AudioFrameError::AudioBlock {
                 block_index: index_value,
                 error,
-            }
-        })?;
+            })?;
         grouping_padding_sixths += block_cost.grouping_padding_sixths;
         block_audio_bits = block_audio_bits
             .checked_add(block_cost.bit_length())

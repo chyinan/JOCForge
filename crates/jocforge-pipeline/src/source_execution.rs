@@ -15,9 +15,10 @@ use jocforge_application::flat7x_pair_source::{
     CallerOwnedI0CrcrsvSeed, D0Block2PlacementReceipt, Flat7xD0BapParameters, Flat7xD0BsiStructure,
     Flat7xD0PcmFrameSettings, Flat7xI0AudioBlockSeriesError, Flat7xI0FrameAssemblyError,
     Flat7xPairSourceError, I0AudioBlockBudgetProbe, I0AudioBlockSeriesBudget, I0AuxDataInput,
-    I0BapCandidateQ, assemble_flat7x_i0_frame_candidate_from_binding,
+    I0BapCandidateQ, assemble_flat7x_i0_frame_candidate_from_series,
     bind_flat7x_d0_block2_source_receipt, bind_flat7x_pair_source, flat7x_i0_audio_block_policy_v1,
-    produce_flat7x_pair_d0_pcm_frame_candidate, stage_flat7x_pair_d0_pcm_block_series,
+    produce_flat7x_pair_d0_pcm_frame_candidate, produce_i0_audio_block_series_with_probe,
+    stage_flat7x_pair_d0_pcm_block_series,
 };
 use jocforge_application::{
     PreparedJobInput,
@@ -662,7 +663,20 @@ pub(crate) fn stage_source_frame<'pcm>(
     let output_receipt = output_binding_before
         .gtc_receipt_after_source(&output_after, main_callback_transaction.clone())
         .map_err(|error| format!("Output owner receipt: {error}"))?;
-    let append = output_after.durable_append_receipt().map(to_append_summary);
+    let append = match output_after.receipt() {
+        jocforge_application::output_publication::OutputSourceCommitReceipt::ProvisionalPair {
+            au_index,
+            length,
+            ..
+        } => Some(DurableAppendSummary {
+            au_index: au_index.value(),
+            bytes_written: length,
+            crc_residual: 0,
+            file_fsync: false,
+            durable: false,
+        }),
+        _ => output_after.durable_append_receipt().map(to_append_summary),
+    };
     drop(frame_candidate);
 
     let analysis_shared = analysis_stage
@@ -962,15 +976,24 @@ fn encode_pair(
             for block in &mut i0_policy.blocks {
                 block.candidate_q = candidate_q;
             }
-            let candidate = match assemble_flat7x_i0_frame_candidate_from_binding(
-                &binding,
+            let series = produce_i0_audio_block_series_with_probe(
                 frame_candidate.numeric_plan_receipt(),
-                expected_source_generation_receipt,
                 i0_policy,
                 i0_budget,
-                I0AuxDataInput::PadToFrame,
-                CallerOwnedI0CrcrsvSeed { value: false },
-            ) {
+                true,
+                budget_probe.as_ref(),
+            );
+            let candidate = match series
+                .map_err(Flat7xPairSourceError::I0AudioBlockSeries)
+                .and_then(|blocks| {
+                    assemble_flat7x_i0_frame_candidate_from_series(
+                        &binding,
+                        &blocks,
+                        expected_source_generation_receipt,
+                        I0AuxDataInput::PadToFrame,
+                        CallerOwnedI0CrcrsvSeed { value: false },
+                    )
+                }) {
                 Ok(candidate) => candidate,
                 Err(Flat7xPairSourceError::I0AudioBlockSeries(
                     Flat7xI0AudioBlockSeriesError::AudioBlockBudgetExceeded { .. },
@@ -1148,7 +1171,7 @@ pub(crate) fn stage_published_pair(
         let (pair_proposal, after_history, _) = f15_pair.into_parts();
         (pair_proposal, after_history)
     };
-    let (_, output_after) = staging
+    let output_after = staging
         .append_flat7x_pair_with_output_proposal(
             output_binding_before,
             pair_proposal,

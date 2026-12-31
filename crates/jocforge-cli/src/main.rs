@@ -74,6 +74,12 @@ mod command {
         /// Native flat7x Surround EX metadata: 0 unspecified, 1 not encoded (default), 2 encoded.
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=2))]
         surround_ex: Option<u8>,
+        /// Measure this ADM file from scratch and compute its digest during metering.
+        #[arg(long, conflicts_with_all=["expected_input_sha256","job_xml","surround_ex","block_partition","dependent_count","lfe_owner"])]
+        fresh_input: bool,
+        /// Known ADM WAV SHA-256. Verify during PCM reads instead of pre-scanning the file.
+        #[arg(long,value_name="HEX",value_parser=parse_sha256,conflicts_with_all=["job_xml","surround_ex","block_partition","dependent_count","lfe_owner"])]
+        expected_input_sha256: Option<[u8; 32]>,
         /// Input ADM BWF file.
         #[arg(value_name = "INPUT.adm.wav", required_unless_present = "job_xml")]
         input: Option<PathBuf>,
@@ -116,6 +122,18 @@ mod command {
         /// Validate the XML job and input metadata without starting the encoder.
         #[arg(long, requires = "job_xml")]
         preflight_only: bool,
+    }
+
+    fn parse_sha256(value: &str) -> Result<[u8; 32], &'static str> {
+        let error = "expected 64 hexadecimal digits";
+        if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(error);
+        }
+        let mut digest = [0; 32];
+        for (index, byte) in digest.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&value[2 * index..2 * index + 2], 16).map_err(|_| error)?;
+        }
+        Ok(digest)
     }
 
     pub(super) fn main() -> ExitCode {
@@ -278,6 +296,14 @@ mod command {
                 } else {
                     None
                 };
+                if (args.fresh_input || args.expected_input_sha256.is_some())
+                    && (topology.is_some() || args.joc_objects != JocObjectCount::Fifteen)
+                {
+                    eprintln!(
+                        "--fresh-input and --expected-input-sha256 require a standalone ADM encode with 15 objects"
+                    );
+                    return ExitCode::from(2);
+                }
                 if let Some(mode) = args.surround_ex {
                     if layout != JocReconstructionLayout::Flat7x
                         || args.job_xml.is_some()
@@ -372,13 +398,32 @@ mod command {
                             plan,
                         )
                     } else {
-                        jocforge::encode_request::run_with_output_signalling(
-                            &args.input.expect("clap requires an input path"),
-                            &args.output.expect("clap requires an output path"),
-                            rate,
-                            layout,
-                            signalling,
-                        )
+                        if args.fresh_input {
+                            jocforge::encode_request::run_fresh_input(
+                                &args.input.expect("clap requires an input path"),
+                                &args.output.expect("clap requires an output path"),
+                                rate,
+                                layout,
+                                signalling,
+                            )
+                        } else if let Some(expected) = args.expected_input_sha256 {
+                            jocforge::encode_request::run_with_expected_sha256(
+                                &args.input.expect("clap requires an input path"),
+                                &args.output.expect("clap requires an output path"),
+                                rate,
+                                layout,
+                                signalling,
+                                expected,
+                            )
+                        } else {
+                            jocforge::encode_request::run_with_output_signalling(
+                                &args.input.expect("clap requires an input path"),
+                                &args.output.expect("clap requires an output path"),
+                                rate,
+                                layout,
+                                signalling,
+                            )
+                        }
                     }
                 }
             }

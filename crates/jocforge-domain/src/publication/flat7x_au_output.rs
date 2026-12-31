@@ -3,6 +3,9 @@
 
 use sha2::{Digest, Sha256};
 
+mod pending_batch;
+pub use pending_batch::{Flat7xBatchError, MAX_PENDING_PAIRS, PendingFlat7xBatch};
+
 use crate::{
     codec::owner::{AcceptedCodecFrame, Flat7xD0SourceGenerationReceipt},
     integrity::crc16::eac3_crc16,
@@ -210,6 +213,7 @@ pub struct Flat7xAuOutputOwner {
     generation: u64,
     next_access_unit: PublishedAuIndex,
     durable_length: u64,
+    pending: Option<pending_batch::PendingBytes>,
     ledger: Vec<Flat7xAuOutputLedgerEntry>,
 }
 
@@ -246,6 +250,7 @@ impl Flat7xAuOutputOwner {
             generation: 0,
             next_access_unit: PublishedAuIndex::new(0),
             durable_length: 0,
+            pending: None,
             ledger: Vec::new(),
         })
     }
@@ -267,7 +272,10 @@ impl Flat7xAuOutputOwner {
     }
 
     pub const fn durable_length(&self) -> u64 {
-        self.durable_length
+        match &self.pending {
+            Some(batch) => batch.start,
+            None => self.durable_length,
+        }
     }
 
     pub fn ledger(&self) -> &[Flat7xAuOutputLedgerEntry] {
@@ -279,7 +287,8 @@ impl Flat7xAuOutputOwner {
     }
 
     pub fn is_complete(&self) -> bool {
-        self.next_access_unit.value() == self.expected_access_units
+        self.pending.is_none()
+            && self.next_access_unit.value() == self.expected_access_units
             && self.durable_length == self.expected_product_bytes()
             && u64::try_from(self.ledger.len()).ok() == Some(self.expected_access_units)
     }
@@ -310,6 +319,13 @@ impl Flat7xAuOutputOwner {
         sequence: Flat7xAuByteSequenceCandidate,
         receipt_input: Flat7xAuSourceReceiptInput<'a>,
     ) -> Result<Flat7xAuAppendProposal<'a>, Flat7xAuOutputOwnerError> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|batch| batch.units >= MAX_PENDING_PAIRS)
+        {
+            return Err(Flat7xAuOutputOwnerError::AccessUnitCountExceeded);
+        }
         let plan = self.target;
         let i0_frame_len = usize::from(plan.i0().frame_bytes());
         let d0_frame_extent = usize::from(plan.d0().frame_bytes());
@@ -380,8 +396,6 @@ impl Flat7xAuOutputOwner {
             return Err(Flat7xAuOutputOwnerError::OutputOffsetMismatch);
         }
 
-        let i0_sha256 = Sha256::digest(i0_bytes).into();
-        let d0_sha256 = Sha256::digest(d0_bytes).into();
         let au_sha256 = Sha256::digest(bytes).into();
         let ledger_entry = Flat7xAuOutputLedgerEntry {
             au_index,
@@ -393,8 +407,8 @@ impl Flat7xAuOutputOwner {
             length: self.target.aggregate_frame_bytes(),
             i0_frame_bytes: plan.i0().frame_bytes(),
             d0_frame_bytes: plan.d0().frame_bytes(),
-            i0_sha256,
-            d0_sha256,
+            i0_sha256: receipt_summary.i0_sha256,
+            d0_sha256: receipt_summary.d0_sha256,
             au_sha256,
             f13_owner_generations: receipt_summary.f13_owner_generations,
             f13_zero_slot_sha256: receipt_summary.f13_zero_slot_sha256,
@@ -426,6 +440,7 @@ impl Flat7xAuOutputOwner {
             generation: next_generation,
             next_access_unit: PublishedAuIndex::new(next_au),
             durable_length: next_length,
+            pending: self.pending.take(),
             // All checks precede this move. A rejected append retires its consumed attempt.
             ledger: std::mem::take(&mut self.ledger),
         };
@@ -446,7 +461,7 @@ impl Flat7xAuOutputOwner {
             attempt_id: self.attempt_id.clone(),
             owner_generation: self.generation,
             next_access_unit: self.next_access_unit,
-            durable_length: self.durable_length,
+            durable_length: self.durable_length(),
             reason,
         }
     }
@@ -511,6 +526,8 @@ fn read_container_bits(frame: &[u8], start_bit: u64, len: usize) -> Option<Vec<u
 }
 
 struct Flat7xAuValidatedSourceReceiptSummary {
+    i0_sha256: [u8; 32],
+    d0_sha256: [u8; 32],
     metadata_source_index: CodecSourceIndex,
     metadata_dispatch: JocDispatchIndex,
     metadata_au_index: PublishedAuIndex,
@@ -725,6 +742,8 @@ fn validate_source_receipts(
         return Err(Flat7xAuOutputOwnerError::IntegrityPayloadMismatch);
     }
     Ok(Flat7xAuValidatedSourceReceiptSummary {
+        i0_sha256,
+        d0_sha256,
         metadata_source_index: f13.source_index(),
         metadata_dispatch: f13.dispatch(),
         metadata_au_index: f13
@@ -950,6 +969,7 @@ impl<'a> Flat7xAuAppendProposal<'a> {
             .is_err()
             || !receipt.file_fsync
             || !receipt.durable
+            || self.after_owner.pending.is_some()
             || self.after_owner.generation != expected_after_generation
         {
             return Err(
@@ -975,7 +995,11 @@ impl<'a> Flat7xAuAppendProposal<'a> {
             attempt_id: self.attempt_id.clone(),
             owner_generation: self.before_generation,
             next_access_unit: self.ledger_entry.au_index,
-            durable_length: self.ledger_entry.offset,
+            durable_length: self
+                .after_owner
+                .pending
+                .as_ref()
+                .map_or(self.ledger_entry.offset, |batch| batch.start),
             reason,
         }
     }

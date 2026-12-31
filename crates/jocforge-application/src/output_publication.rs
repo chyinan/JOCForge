@@ -31,7 +31,7 @@ pub use jocforge_domain::transaction::{
 pub use jocforge_domain::publication::{
     OutputDurableAppendReceipt, OutputFinalExposureReceipt, OutputFinalizeProposal,
     OutputFinalizedProposal, OutputOwner, OutputOwnerError, OutputOwnerStateReference,
-    OutputSourceAfterProposal, OutputSourceProposal,
+    OutputSourceAfterProposal, OutputSourceCommitReceipt, OutputSourceProposal,
 };
 
 /// Exact output-policy provider projection for one resolved selected carriage.

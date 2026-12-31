@@ -305,10 +305,9 @@ pub(super) fn analyze_receiver_lanes(
     functional_provider: &QmfReceiverFunctionalProvider,
     fft_provider: &QmfMathematicalFftProvider,
 ) -> Result<ReceiverAnalysis, ReceiverMode1Error> {
-    let mut spectra: CarrierAnalysisSpectra =
-        std::array::from_fn(|_| Box::new([[0_u32; SPECTRUM_WORDS]; SLOT_COUNT]));
-    let mut history_after_by_carrier = Vec::with_capacity(CARRIER_LANES.len());
-    for (carrier, receiver_lane) in CARRIER_LANES.into_iter().enumerate() {
+    let rows = crate::dsp_workers::map_rows(CARRIER_LANES.len(), |carrier| {
+        let receiver_lane = CARRIER_LANES[carrier];
+        let mut spectra = Box::new([[0_u32; SPECTRUM_WORDS]; SLOT_COUNT]);
         let history_words = receiver_before.analysis_history[carrier]
             .iter()
             .map(raw_words::<64>)
@@ -317,7 +316,7 @@ pub(super) fn analyze_receiver_lanes(
             .try_into()
             .map_err(|_| ReceiverMode1Error::State)?;
         let mut history = QmfAnalysisHistory::from_words(history_rows).map_err(map_qmf_error)?;
-        for (slot, spectrum_slot) in spectra[carrier].iter_mut().enumerate() {
+        for (slot, spectrum_slot) in spectra.iter_mut().enumerate() {
             let start = slot * SLOT_SAMPLES;
             let current_samples =
                 std::array::from_fn(|sample| s09_input[receiver_lane][start + sample].value());
@@ -332,10 +331,13 @@ pub(super) fn analyze_receiver_lanes(
             history = QmfAnalysisHistory::from_words(*result.history_after().rows())
                 .map_err(map_qmf_error)?;
         }
-        history_after_by_carrier.push(std::array::from_fn(|row| {
-            raw_bytes_from_words(&history.rows()[row])
-        }));
-    }
+        Ok((
+            spectra,
+            std::array::from_fn(|row| raw_bytes_from_words(&history.rows()[row])),
+        ))
+    })?;
+    let (spectra, history_after_by_carrier): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let spectra = spectra.try_into().map_err(|_| ReceiverMode1Error::State)?;
     let analysis_history_after = history_after_by_carrier
         .try_into()
         .map_err(|_| ReceiverMode1Error::State)?;
@@ -356,7 +358,8 @@ pub(super) fn process_surround_lanes(
     let mut fir_after_by_surround = Vec::with_capacity(SURROUND_CARRIER_ROWS.len());
     let mut synthesis_after_by_surround = Vec::with_capacity(SURROUND_CARRIER_ROWS.len());
 
-    for (surround, carrier) in SURROUND_CARRIER_ROWS.into_iter().enumerate() {
+    let rows = crate::dsp_workers::map_rows(SURROUND_CARRIER_ROWS.len(), |surround| {
+        let carrier = SURROUND_CARRIER_ROWS[surround];
         let history_before = receiver_mode1_history_before(receiver_before, surround)?;
         let result = process_qmf_receiver_mode1_callback(
             &analysis_spectra[carrier],
@@ -372,6 +375,9 @@ pub(super) fn process_surround_lanes(
             .map(|sample| FiniteF32::new(*sample).map_err(|_| ReceiverMode1Error::NumericFailure))
             .collect::<Result<Vec<_>, _>>()?
             .into_boxed_slice();
+        Ok((pcm, result))
+    })?;
+    for (pcm, result) in rows {
         let history_after = result.history_after();
         delay_after_by_surround.push(std::array::from_fn(|slot| {
             raw_bytes_from_words(&history_after.delay_history()[slot])

@@ -355,7 +355,7 @@ struct SourceCacheState {
 struct RenderAudioState {
     regular_raw_history_bits: Box<[u32]>,
     previous_pcm_bits: Arc<[u32]>,
-    previous_current_rows_bits: Box<[u32]>,
+    previous_current_rows_bits: Arc<[u32]>,
     diffusion_tails: Vec<Option<super::diffusion_tail::DiffusionTailState>>,
 }
 
@@ -389,10 +389,10 @@ pub(super) struct SpatialControlAfterStateParts {
     pub(super) callback_phase: super::post_window_fanout::CallbackPhase,
     pub(super) source_cursor_samples: AdmSampleIndex,
     pub(super) normal_callbacks: NormalCallbackCount,
-    pub(super) source_pcm_rows: Vec<Vec<u32>>,
+    pub(super) source_pcm_bits: Arc<[u32]>,
     pub(super) control38_rows: Vec<NormalControlRow>,
     pub(super) regular_raw_history_bits: Box<[u32]>,
-    pub(super) previous_current_rows_bits: Box<[u32]>,
+    pub(super) previous_current_rows_bits: Arc<[u32]>,
     pub(super) diffusion_tails: Vec<Option<DiffusionTailState>>,
     pub(super) reader_target_state: ReaderTargetState,
     pub(super) projection: SpatialControlCallbackProjection,
@@ -447,7 +447,7 @@ impl SpatialControlState {
             render_audio: RenderAudioState {
                 regular_raw_history_bits: vec![0; regular_tail_count * 1_536].into_boxed_slice(),
                 previous_pcm_bits: cold_pcm,
-                previous_current_rows_bits: vec![0; active_source_count * 1_536].into_boxed_slice(),
+                previous_current_rows_bits: vec![0; active_source_count * 1_536].into(),
                 diffusion_tails: std::iter::repeat_with(|| None)
                     .take(regular_tail_count)
                     .collect(),
@@ -648,8 +648,6 @@ impl SpatialControlState {
                     || before.source_cache.last_control_snapshot.is_none()
                     || parts.source_cursor_samples != before.clocks.source_cursor_samples))
             || parts.source_cursor_samples.value() < before.clocks.source_cursor_samples.value()
-            || parts.source_pcm_rows.len() != before.physical_host_count
-            || parts.source_pcm_rows.iter().any(|row| row.len() != 1_536)
             || parts.regular_raw_history_bits.len() != before.regular_tail_count * 1_536
             || parts.diffusion_tails.len() != before.regular_tail_count
             || parts.previous_current_rows_bits.len() != active_source_count * 1_536
@@ -665,12 +663,7 @@ impl SpatialControlState {
             return Err(SpatialControlError::CallbackAfterStateInvalid);
         }
 
-        let pcm_bits: Arc<[u32]> = parts
-            .source_pcm_rows
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .into();
+        let pcm_bits = parts.source_pcm_bits;
         let callback_control_snapshot: Box<[PhysicalControlSnapshotRow]> = parts
             .control38_rows
             .iter()
@@ -979,6 +972,30 @@ pub struct SpatialControlAfterProposal {
     current_features: CurrentFeaturesPacket,
     reader_target_receipt: Option<ReaderTargetUpdateReceipt>,
     reader_target_controls: ReaderTargetControlRows,
+}
+
+pub(super) struct PreparedControlAfter {
+    after_state: SpatialControlState,
+    join_metadata: SpatialControlJoinMetadata,
+    source_flags: SourceFlagsPacket,
+    current_features: CurrentFeaturesPacket,
+}
+
+impl PreparedControlAfter {
+    pub(super) fn with_reader_target(
+        self,
+        reader_target_receipt: Option<ReaderTargetUpdateReceipt>,
+        reader_target_controls: ReaderTargetControlRows,
+    ) -> SpatialControlAfterProposal {
+        SpatialControlAfterProposal {
+            after_state: self.after_state,
+            join_metadata: self.join_metadata,
+            source_flags: self.source_flags,
+            current_features: self.current_features,
+            reader_target_receipt,
+            reader_target_controls,
+        }
+    }
 }
 
 impl SpatialControlAfterProposal {
@@ -1527,14 +1544,12 @@ impl SpatialControlMachine {
         })
     }
 
-    pub(super) fn propose_callback_after(
+    pub(super) fn prepare_callback_after(
         &self,
         transaction_id: CallbackLineageIdentity,
         parts: SpatialControlAfterStateParts,
         current_features: CurrentFeaturesProduced,
-        reader_target_receipt: Option<ReaderTargetUpdateReceipt>,
-        reader_target_controls: ReaderTargetControlRows,
-    ) -> Result<SpatialControlAfterProposal, SpatialControlError> {
+    ) -> Result<PreparedControlAfter, SpatialControlError> {
         let CurrentFeaturesProduced {
             feature_state_proposal,
             packet,
@@ -1565,13 +1580,11 @@ impl SpatialControlMachine {
         )?;
         let mut join_metadata = SpatialControlJoinMetadata::pending_callback(self, transaction_id)?;
         join_metadata.after_digest = after_state.digest();
-        Ok(SpatialControlAfterProposal {
+        Ok(PreparedControlAfter {
             after_state,
             join_metadata,
             source_flags,
             current_features: packet,
-            reader_target_receipt,
-            reader_target_controls,
         })
     }
 
@@ -1901,7 +1914,7 @@ mod tests {
         let reader_target_state = reader_target_after_g2(&programme_id, attempt);
         let projection =
             crate::spatial::production_callback::SpatialControlCallbackProjection::fixture_zero();
-        let pcm_rows = (0..38).map(|_| vec![0; 1_536]).collect();
+
         let after = SpatialControlState::from_callback_parts(
             machine.committed(),
             SpatialControlAfterStateParts {
@@ -1909,10 +1922,10 @@ mod tests {
                 callback_phase: CallbackPhase::CachedDrain,
                 source_cursor_samples: AdmSampleIndex::new(source_samples),
                 normal_callbacks: NormalCallbackCount::new(2),
-                source_pcm_rows: pcm_rows,
+                source_pcm_bits: Arc::clone(&cached_pcm),
                 control38_rows: control38_rows.to_vec(),
                 regular_raw_history_bits: vec![0; 37 * 1_536].into_boxed_slice(),
-                previous_current_rows_bits: vec![0; 48 * 1_536].into_boxed_slice(),
+                previous_current_rows_bits: vec![0; 48 * 1_536].into(),
                 diffusion_tails: std::iter::repeat_with(|| None).take(37).collect(),
                 reader_target_state,
                 projection,

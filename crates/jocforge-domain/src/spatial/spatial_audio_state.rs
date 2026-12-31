@@ -1878,10 +1878,15 @@ impl F04StateEncoder {
     fn encode_bytes(&mut self, value: &[u8]) -> Result<(), SpatialAudioError> {
         let length =
             u64::try_from(value.len()).map_err(|_| SpatialAudioError::EncodingLengthOverflow)?;
-        self.bytes.push(b'B');
-        self.bytes.extend_from_slice(&length.to_le_bytes());
+        self.bytes.extend_from_slice(&Self::raw_header(length));
         self.bytes.extend_from_slice(value);
         Ok(())
+    }
+
+    fn raw_header(length: u64) -> [u8; 9] {
+        let mut header = [b'B'; 9];
+        header[1..].copy_from_slice(&length.to_le_bytes());
+        header
     }
 
     fn encode_tuple_length(&mut self, item_count: usize) -> Result<(), SpatialAudioError> {
@@ -1894,8 +1899,21 @@ impl F04StateEncoder {
 
     fn encode_raw_tuple(&mut self, values: &[RawBytes]) -> Result<(), SpatialAudioError> {
         self.encode_tuple_length(values.len())?;
-        for value in values {
-            self.encode_bytes(&value.bytes)?;
+        // The fixed histories repeat the same length tag for every slot.
+        // Preserve the original encoding for heterogeneous rows too.
+        if let Some(first) = values.first() {
+            let width = first.bytes.len();
+            let header = Self::raw_header(
+                u64::try_from(width).map_err(|_| SpatialAudioError::EncodingLengthOverflow)?,
+            );
+            for value in values {
+                if value.bytes.len() == width {
+                    self.bytes.extend_from_slice(&header);
+                    self.bytes.extend_from_slice(&value.bytes);
+                } else {
+                    self.encode_bytes(&value.bytes)?;
+                }
+            }
         }
         Ok(())
     }
@@ -1909,8 +1927,10 @@ impl F04StateEncoder {
         values: &[RawWord; COUNT],
     ) -> Result<(), SpatialAudioError> {
         self.encode_tuple_length(COUNT)?;
+        let header = Self::raw_header(4);
         for value in values {
-            self.encode_bytes(&value.0)?;
+            self.bytes.extend_from_slice(&header);
+            self.bytes.extend_from_slice(&value.0);
         }
         Ok(())
     }

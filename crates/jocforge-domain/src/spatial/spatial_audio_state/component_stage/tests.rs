@@ -426,7 +426,7 @@ fn assert_raw_rows_equal(
 ) {
     let actual = rows
         .iter()
-        .flat_map(|row| (0..row_width).map(|sample| raw_finite_at(row, sample).unwrap()))
+        .flat_map(|row| raw_samples(row, row_width).unwrap().map(Result::unwrap))
         .collect::<Vec<_>>();
     assert_rows_equal(&actual, expected, row_width);
 }

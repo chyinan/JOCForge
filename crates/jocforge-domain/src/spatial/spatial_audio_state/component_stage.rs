@@ -1001,10 +1001,13 @@ fn make_overlap(
     let mut next_overlap = Vec::with_capacity(COMPONENT_ROW_COUNT);
     for row in 0..COMPONENT_ROW_COUNT {
         let row_offset = row * INSTALLED_SAMPLES;
-        for sample in 0..FRAME_SAMPLES {
-            let old = raw_finite_at(&before.overlap_history_rows[row], sample)?;
-            samples[row * FRAME_SAMPLES + sample] =
-                r32_add(mixer[row_offset + sample], old).map_err(map_numeric_error)?;
+        let output = &mut samples[row * FRAME_SAMPLES..(row + 1) * FRAME_SAMPLES];
+        let current = &mixer[row_offset..row_offset + FRAME_SAMPLES];
+        for ((out, &input), old) in output.iter_mut().zip(current).zip(raw_samples(
+            &before.overlap_history_rows[row],
+            FRAME_SAMPLES,
+        )?) {
+            *out = r32_add(input, old?).map_err(map_numeric_error)?;
         }
         next_overlap.push(raw_bytes_from_finite(
             &mixer[row_offset + FRAME_SAMPLES..row_offset + INSTALLED_SAMPLES],
@@ -1019,29 +1022,26 @@ fn make_overlap(
     })
 }
 
-fn raw_finite_at(row: &RawBytes, sample_index: usize) -> Result<FiniteF32, ComponentStageError> {
-    let start = sample_index
-        .checked_mul(F32_BYTES)
-        .ok_or(ComponentStageError::State)?;
-    let end = start
-        .checked_add(F32_BYTES)
-        .ok_or(ComponentStageError::State)?;
-    let word = row
-        .bytes
-        .get(start..end)
-        .ok_or(ComponentStageError::State)?;
-    let bits = u32::from_le_bytes(word.try_into().map_err(|_| ComponentStageError::State)?);
-    FiniteF32::new(f32::from_bits(bits)).map_err(|_| ComponentStageError::State)
+fn raw_samples(
+    row: &RawBytes,
+    count: usize,
+) -> Result<impl Iterator<Item = Result<FiniteF32, ComponentStageError>> + '_, ComponentStageError>
+{
+    if row.bytes.len() != count * F32_BYTES {
+        return Err(ComponentStageError::State);
+    }
+    Ok(row.bytes.chunks_exact(4).map(|word| {
+        let value = f32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        FiniteF32::new(value).map_err(|_| ComponentStageError::State)
+    }))
 }
 
 fn raw_bytes_from_finite(samples: &[FiniteF32]) -> RawBytes {
-    let mut bytes = Vec::with_capacity(samples.len() * F32_BYTES);
-    for sample in samples {
-        bytes.extend_from_slice(&sample.to_bits().to_le_bytes());
+    let mut bytes = vec![0; samples.len() * F32_BYTES].into_boxed_slice();
+    for (dst, sample) in bytes.chunks_exact_mut(4).zip(samples) {
+        dst.copy_from_slice(&sample.to_bits().to_le_bytes());
     }
-    RawBytes {
-        bytes: bytes.into_boxed_slice(),
-    }
+    RawBytes { bytes }
 }
 
 fn map_numeric_error(_: R32Error) -> ComponentStageError {
@@ -1225,8 +1225,8 @@ fn filter_component(
     }
     let mut history = Vec::with_capacity(COMPONENT_ROW_COUNT * BLOCK_SAMPLES);
     for row in old_history {
-        for sample in 0..BLOCK_SAMPLES {
-            history.push(raw_finite_at(row, sample)?);
+        for sample in raw_samples(row, BLOCK_SAMPLES)? {
+            history.push(sample?);
         }
     }
     let mut history = history.into_boxed_slice();
@@ -1360,8 +1360,11 @@ fn apply_source_ring(
     let mut next_ring = Vec::with_capacity(COMPONENT_ROW_COUNT);
     for (row, ring) in before.source_ring_rows.iter().enumerate() {
         let row_offset = row * FRAME_SAMPLES;
-        for sample in 0..RING_SAMPLES {
-            component_output[row_offset + sample] = raw_finite_at(ring, sample)?;
+        for (out, sample) in component_output[row_offset..row_offset + RING_SAMPLES]
+            .iter_mut()
+            .zip(raw_samples(ring, RING_SAMPLES)?)
+        {
+            *out = sample?;
         }
         component_output[row_offset + RING_SAMPLES..row_offset + FRAME_SAMPLES]
             .copy_from_slice(&filtered[row_offset..row_offset + BLOCK_SAMPLES]);

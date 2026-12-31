@@ -22,8 +22,8 @@ use crate::{
             write_fit_representation_with_resolved_profile, write_fit_representation_with_retry,
         },
         coefficient_search::{
-            CoefficientFitResult, CoefficientSearchError, prepare_weighted_carrier_band,
-            search_with_prepared_carriers,
+            CoefficientFitResult, CoefficientSearchError, FitScratch,
+            prepare_weighted_carrier_band, search_with_prepared_carriers,
         },
         fit_score::FitScoreProvider,
         seven_carrier_windows::{
@@ -380,7 +380,7 @@ fn fit_seven_carrier_objects(
         &equations[..object_count as usize * BAND_COUNT],
         &carrier_words,
         weight_words,
-        |equation, prepared_carriers| {
+        |equation, prepared_carriers, scratch| {
             search_with_prepared_carriers(
                 score_provider,
                 equation,
@@ -389,6 +389,7 @@ fn fit_seven_carrier_objects(
                 weight_words,
                 [true; SEVEN_CHANNEL_COUNT],
                 prepared_carriers,
+                scratch,
             )
         },
     )?;
@@ -994,6 +995,7 @@ fn fit_independent_cells<const C: usize>(
     search: impl Fn(
         &CoefficientNormalEquation<C>,
         Option<&[f32]>,
+        &mut FitScratch<C>,
     ) -> Result<CoefficientFitResult<C>, CoefficientSearchError>
     + Sync,
 ) -> Result<Vec<CoefficientFitResult<C>>, CoefficientFittingError> {
@@ -1003,8 +1005,8 @@ fn fit_independent_cells<const C: usize>(
         .take(BAND_COUNT)
         .map(|eq| prepare_weighted_carrier_band(eq, carrier_words, weight_words))
         .collect();
-    crate::dsp_workers::map_slice(equations, 8, |eq| {
-        search(eq, bands[usize::from(eq.band())].as_deref())
+    crate::dsp_workers::map_slice(equations, 4, |scratch, eq| {
+        search(eq, bands[usize::from(eq.band())].as_deref(), scratch)
     })
     .map_err(CoefficientFittingError::Search)
 }
@@ -1043,7 +1045,7 @@ fn assemble_fit(
         &equations[..object_count as usize * BAND_COUNT],
         carrier_words,
         temporal.after().weight_words(),
-        |equation, prepared_carriers| {
+        |equation, prepared_carriers, scratch| {
             search_with_prepared_carriers(
                 score_provider,
                 equation,
@@ -1056,6 +1058,7 @@ fn assemble_fit(
                     [true; CHANNEL_COUNT]
                 },
                 prepared_carriers,
+                scratch,
             )
         },
     )?;

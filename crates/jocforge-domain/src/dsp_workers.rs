@@ -53,10 +53,10 @@ pub(crate) fn map_rows<T: Send, E: Send>(
 }
 
 /// Map a slice in input order. `min_len` is the rayon chunk size when a pool exists.
-pub(crate) fn map_slice<T, U, E>(
+pub(crate) fn map_slice<T, U, E, S: Default>(
     items: &[T],
     min_len: usize,
-    compute: impl Fn(&T) -> Result<U, E> + Sync,
+    compute: impl Fn(&mut S, &T) -> Result<U, E> + Sync,
 ) -> Result<Vec<U>, E>
 where
     T: Sync,
@@ -70,13 +70,14 @@ where
             items
                 .par_iter()
                 .with_min_len(min_len)
-                .map(&compute)
+                .map_init(S::default, &compute)
                 .collect()
         });
         return rows.into_iter().collect();
     }
     let _ = min_len;
-    items.iter().map(compute).collect()
+    let mut state = S::default();
+    items.iter().map(|item| compute(&mut state, item)).collect()
 }
 
 /// Map `(index, item)` in input order. `parallel` is an additional caller predicate.
@@ -117,7 +118,10 @@ mod tests {
     #[test]
     fn mapped_slices_keep_input_order() {
         let items: Vec<u32> = (0..64).collect();
-        let mapped = map_slice(&items, 8, |value| Ok::<_, ()>(value.wrapping_mul(3))).unwrap();
+        let mapped = map_slice(&items, 8, |(): &mut (), value| {
+            Ok::<_, ()>(value.wrapping_mul(3))
+        })
+        .unwrap();
         let sequential: Vec<_> = items.iter().map(|value| value.wrapping_mul(3)).collect();
         assert_eq!(mapped, sequential);
     }

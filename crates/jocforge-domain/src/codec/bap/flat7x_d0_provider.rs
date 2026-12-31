@@ -140,11 +140,24 @@ pub fn allocate_flat7x_d0_bap_row(
 pub(crate) struct Flat7xD0BapSearch<'a> {
     parameters: &'a Flat7xD0BapParameters,
     rows: Vec<SearchRow>,
+    curve: Option<super::BapCostCurve>,
 }
 
 enum SearchRow {
     Fresh(super::PreparedBapRow),
     Repeat(usize),
+}
+
+impl SearchRow {
+    fn prepared<'a>(&'a self, rows: &'a [Self]) -> &'a super::PreparedBapRow {
+        match self {
+            Self::Fresh(row) => row,
+            Self::Repeat(index) => match &rows[*index] {
+                Self::Fresh(row) => row,
+                Self::Repeat(_) => unreachable!("repeats point to their first occurrence"),
+            },
+        }
+    }
 }
 
 impl<'a> Flat7xD0BapSearch<'a> {
@@ -196,7 +209,17 @@ impl<'a> Flat7xD0BapSearch<'a> {
                 )?));
             }
         }
-        Ok(Self { parameters, rows })
+        let prepared = rows.iter().map(|row| row.prepared(&rows));
+        let curve = super::BapCostCurve::prepare_rows(
+            prepared,
+            FLAT7X_D0_BAP_CHANNEL_COUNT,
+            &parameters.tables,
+        );
+        Ok(Self {
+            parameters,
+            rows,
+            curve,
+        })
     }
     /// SNR increases with q. Within the 13-bit mask range, increasing SNR can
     /// only lower the mask and raise each bin's bit-allocation pointer.
@@ -208,6 +231,26 @@ impl<'a> Flat7xD0BapSearch<'a> {
                 .all(|&mask| mask + 956 - i32::from(row.floor) < 8192),
             SearchRow::Repeat(_) => true,
         })
+    }
+
+    /// Count fields in each block, including repeated channels. For unusual
+    /// floors or wrapped masks, use the exact allocator one row at a time.
+    pub(crate) fn counts(&self, candidate: u16) -> [[u16; 16]; FLAT7X_D0_BAP_BLOCK_COUNT] {
+        if let Some(curve) = &self.curve {
+            return curve.counts(candidate);
+        }
+        let mut counts = [[0; 16]; FLAT7X_D0_BAP_BLOCK_COUNT];
+        let mut bins = [0; FLAT7X_D0_BAP_BIN_COUNT];
+        for (index, row) in self.rows.iter().enumerate() {
+            let prepared = row.prepared(&self.rows);
+            if candidate != 0 {
+                prepared.allocate(candidate, &self.parameters.tables, &mut bins);
+            }
+            for &bap in &bins {
+                counts[index / FLAT7X_D0_BAP_CHANNEL_COUNT][usize::from(bap)] += 1;
+            }
+        }
+        counts
     }
 
     pub(crate) fn allocate(&self, candidate: u16) -> Flat7xD0BapFrame {
@@ -473,12 +516,24 @@ mod tests {
             fast_gain_code: 4,
             caller_all_active_fine_zero_by_block: [false; 6],
         };
-        let cached = Flat7xD0BapSearch::prepare(&parameters, &input).unwrap();
-        for q in 0..=1023 {
-            input.candidate = q;
-            input.caller_all_active_fine_zero_by_block = [q.trailing_zeros() >= 4; 6];
-            let reference = allocate_flat7x_d0_bap_frame(&parameters, &input).unwrap();
-            assert_eq!(cached.allocate(q), reference, "q={q}");
+        for floor in [7, 0] {
+            input.floor_code = floor;
+            let cached = Flat7xD0BapSearch::prepare(&parameters, &input).unwrap();
+            assert_eq!(cached.curve.is_some(), floor == 7);
+            for q in 0..=1023 {
+                input.candidate = q;
+                input.caller_all_active_fine_zero_by_block = [q.trailing_zeros() >= 4; 6];
+                let reference = allocate_flat7x_d0_bap_frame(&parameters, &input).unwrap();
+                assert_eq!(cached.allocate(q), reference, "q={q}");
+                let expected = reference.blocks().each_ref().map(|block| {
+                    let mut counts = [0; 16];
+                    for &bap in block.rows().iter().flatten() {
+                        counts[usize::from(bap)] += 1;
+                    }
+                    counts
+                });
+                assert_eq!(cached.counts(q), expected, "q={q}");
+            }
         }
     }
 
