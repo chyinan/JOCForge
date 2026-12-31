@@ -26,7 +26,7 @@ For 7.1.4 and 9.1.6 beds, each top front (Ltf/Rtf) and top rear (Ltr/Rtr) speake
 
 If the WAV contains spare physical tracks, its CHNA must explicitly mark those tracks with `AT_00000000_00`. The encoder skips those tracks, not tracks merely containing silence. Missing CHNA rows do not mark tracks as unused.
 
-Encode the ADM BWF to 5.1 at the default 1024 kbps. JOCForge requires absolute paths; `$PWD` works in PowerShell and POSIX shells:
+Encode the ADM BWF to 5.1 at the default 1024 kbps. The ADM `encode` command requires absolute paths; `$PWD` works in PowerShell and POSIX shells:
 
 ```sh
 jocforge encode "$PWD/input.adm.wav" "$PWD/output.ec3"
@@ -92,7 +92,7 @@ A pipe uses a fixed −31 dB dialnorm and the `film_light` line and RF DRC profi
 jocforge encode-pcm - - --channel-layout 7.1.4 --input-format f32le --sample-rate 48000 --custom-dialnorm -24 --line-mode-drc-profile none --rf-mode-drc-profile none < tone.pcm > live.ec3
 ```
 
-The Rust and C examples push 256-frame chunks and drain AUs before requesting more input. The final chunk takes the programme to 8,193 frames. From a repository checkout, run the Rust example or compile the C example against the native shared library.
+Python users can use [`Encoder.push()` and `finish()`](python-api.md) to obtain the same kind of complete access units with sample timestamps. The Rust and C examples push 256-frame chunks and drain AUs before requesting more input. The final chunk takes the programme to 8,193 frames. From a repository checkout, run the Rust example or compile the C example against the native shared library.
 
 ```sh
 cargo run --locked -p jocforge --example encode_speaker_tone -- rust-tone.ec3

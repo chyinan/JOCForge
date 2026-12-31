@@ -1,6 +1,6 @@
 # Development and verification
 
-The Rust 2024 workspace separates domain logic, application orchestration and file I/O. The pipeline executes the plan admitted by the application, with CLI, native C and WASM entry points and separate validation. `jocforge --help` lists the flags, and `jocforge --version` prints the version. See the [architecture guide](https://github.com/chyinan/JOCForge/blob/main/docs/architecture/ARCHITECTURE.md).
+The Rust 2024 workspace separates domain logic, application orchestration and file I/O. The pipeline executes the plan admitted by the application, with CLI, native C and WASM entry points and separate validation. The [Python API](python-api.md) uses the native C PCM path in-process and the bundled CLI for full-file jobs. `jocforge --help` lists the flags, and `jocforge --version` prints the version. See the [architecture guide](https://github.com/chyinan/JOCForge/blob/main/docs/architecture/ARCHITECTURE.md).
 
 ```sh
 cargo fmt --all -- --check

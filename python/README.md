@@ -12,7 +12,7 @@ Build from a complete JOCForge checkout on a native host with Rust and Python:
 `python -m pip wheel ./python --no-deps -w dist`. Install the resulting wheel into a new
 environment. Wheels include the matching native encoder and command-line binary; installation
 does not fetch executables at runtime. By default this builds a local development-version wheel.
-Python 3.10 or newer is supported. Native wheel platforms are Linux x86-64
+Python 3.10 or newer is supported; NumPy and CFFI are installed by pip. Native wheel platforms are Linux x86-64
 (manylinux_2_28), Windows x86-64, and separate macOS ARM64 and Intel builds.
 
 ```python
@@ -133,22 +133,3 @@ The native CLI validates additional settings (`joc_objects`,
 `total_rate_kbps`, `experimental_flat7x` and all other file flags).
 `encode_pcm_file` uses filesystem paths only; for live PCM use `Encoder` and
 its C ABI features above. There is no arbitrary CLI-argument escape hatch.
-
-### Reproduce native parity checks (Linux)
-
-Build the wheel above and install it in a fresh venv. From the repo root, compile the stock
-C example against the same release ABI and generate the existing synthetic ADM test fixture:
-
-```sh
-cc -std=c17 -Icrates/jocforge-capi/include crates/jocforge-capi/examples/encode_speaker_tone.c \
-  -Ltarget/release -Wl,-rpath,"$PWD/target/release" -ljocforge_capi -o /tmp/jf-c
-/tmp/jf-c /tmp/jf-c.ec3        # new filename; the example refuses overwrite
-rustc --edition=2024 scripts/generate-wasm-test-adm.rs -o /tmp/jf-adm
-/tmp/jf-adm /tmp/jf-synthetic.wav
-JOCFORGE_CLI="$PWD/target/release/jocforge" JOCFORGE_C_FIXTURE=/tmp/jf-c.ec3 \
-  JOCFORGE_ADM_FIXTURE=/tmp/jf-synthetic.wav python -I python/tests/test_installed.py -v
-```
-
-The suite checks complete native output (not a decoded tolerance), irregular chunks versus one
-push, physical-role permutation, PTS and tail, invalid PCM and sample rate, and ADM subprocess
-failure. Advanced installed tests also compare raw JOC object budgets, Flat7x/Surround EX, CMAF, substream partition and LFE options, XML jobs/preflight, WAVE metering and raw PCM file options against the independent native CLI. Use your own temporary filenames when running concurrently.

@@ -72,11 +72,13 @@ Install the CLI from crates.io, or download a prebuilt binary from [Releases](ht
 cargo install jocforge --locked
 ```
 
-Rust projects can depend on the same package. It re-exports the encode pipeline, including `jocforge::encode_request`:
+Rust projects can depend on the same package. It re-exports the encode pipeline, including `jocforge::encode_request`, `pcm_encode`, and `pcm_stream`:
 
 ```sh
 cargo add jocforge
 ```
+
+Python projects can use the [Python API](python/README.md), which exposes 48 kHz NumPy PCM streaming (including AU timing) and ADM BWF / PCM file encoding, including advanced output options and XML jobs. Use a published PyPI version when available or a matching project wheel; the package includes its native encoder.
 
 To build this repository instead:
 
@@ -94,7 +96,7 @@ The defaults are 5.1, 1024 kbps and 15 coded objects. `encode` takes absolute pa
 jocforge encode "$PWD/input.adm.wav" "$PWD/output.ec3"
 ```
 
-Flat 7.1 defaults to 1664 kbps and writes a candidate into a fresh empty directory:
+Flat 7.1 defaults to 1664 kbps; the raw output uses the required `.candidate.ec3` suffix in a fresh empty directory:
 
 ```sh
 mkdir flat7x
@@ -119,7 +121,7 @@ jocforge encode-pcm input.wav output.ec3 --channel-layout 7.1.4 --joc-layout idx
 
 For raw PCM, also specify `--input-format`, `--sample-rate 48000`, and `--channel-layout`; use `--channel-order` if the physical slots differ from the named layout's default order. The quick start has raw PCM examples and the slot order for all nine supported input layouts. [English](docs/site/quick-start.md#fixed-speaker-pcm) · [简体中文](docs/site/quick-start.zh.md#固定声道-pcm)
 
-The streaming APIs report access-unit timestamps and presentation trims for player integration. [C header](crates/jocforge-capi/include/jocforge_pcm.h) · [Rust example](crates/jocforge-cli/examples/encode_speaker_tone.rs) · [C example](crates/jocforge-capi/examples/encode_speaker_tone.c) · [Render validation](docs/implementation/fixed-speaker-pcm-render-validation.md) · [Streaming performance](docs/implementation/pcm-stream-performance.md)
+The streaming APIs report access-unit timestamps and presentation trims for player integration. [Python API](python/README.md) · [C header](crates/jocforge-capi/include/jocforge_pcm.h) · [Rust example](crates/jocforge-cli/examples/encode_speaker_tone.rs) · [C example](crates/jocforge-capi/examples/encode_speaker_tone.c) · [Render validation](docs/implementation/fixed-speaker-pcm-render-validation.md) · [Streaming performance](docs/implementation/pcm-stream-performance.md)
 
 ## Verified end to end
 
@@ -130,17 +132,14 @@ The streaming APIs report access-unit timestamps and presentation trims for play
 
 ## Documentation
 
-[Layouts and objects](docs/site/layouts.md) · [Substreams and signalling](docs/site/substreams.md) · [CMAF, MKA and MP4](docs/site/containers.md) · [XML jobs and loudness](docs/site/jobs.md) · [Development and verification](docs/site/development.md)
+[Layouts and objects](docs/site/layouts.md) · [Substreams and signalling](docs/site/substreams.md) · [CMAF, MKA and MP4](docs/site/containers.md) · [XML jobs and loudness](docs/site/jobs.md) · [Python API](python/README.md) · [Development and verification](docs/site/development.md)
 
 ## Status
 
 Native 5.1 JOC is the most validated path. The reduced 8/12-object modes remain experimental. Playback compatibility depends on the decoder.
 
-**iOS system decoder (5.1 E-AC-3 JOC):** In testing, the native iOS decoder played the open-source JOCForge output silently. This is an HMAC (keyed authentication) check in the iOS playback path: the open-source encoder does not include the signing key, so it does not produce the authentication data that the tested decoder expects. This is an iOS-specific playback limitation, not an indication that the stream is malformed or incompatible with other decoders. See [Layouts and objects](docs/site/layouts.md) for the tested playback paths.
+**iOS system decoder (5.1 E-AC-3 JOC):** In testing, the native iOS decoder played the open-source JOCForge output silently. This is an HMAC (keyed authentication) check in the iOS playback path: the open-source encoder does not include the signing key, so it does not produce the authentication data that the tested decoder expects. This is an iOS-specific playback limitation, not an indication that the stream is malformed or incompatible with other decoders. See [Layouts and objects](docs/site/layouts.md) for the tested playback paths. In the separately tested Dolby DRP path, unsigned Flat 7.1 fell back to ordinary E-AC-3 rather than indicating Atmos.
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
 
 [Apache License 2.0](LICENSE) · [Security policy](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
-
-The [Python interface](python/README.md) exposes 48 kHz NumPy PCM
-streaming (including AU timing) and full ADM BWF / PCM file encoding, including advanced output options and XML jobs.
