@@ -4,7 +4,8 @@ Build from a complete JOCForge checkout on a native host with Rust and Python:
 `python -m pip wheel ./python --no-deps -w dist`. Install the resulting wheel into a new
 environment. Wheels include the matching native encoder and command-line binary; installation
 does not fetch executables at runtime. By default this builds a local development-version wheel.
-Stable-version wheel publication is gated by maintainer setup (below).
+Python 3.10 or newer is supported. Native wheel platforms are Linux x86-64
+(manylinux_2_28), Windows x86-64, and separate macOS ARM64 and Intel builds.
 
 ```python
 import numpy as np
@@ -125,9 +126,6 @@ The native CLI validates additional settings (`joc_objects`,
 `encode_pcm_file` uses filesystem paths only; for live PCM use `Encoder` and
 its C ABI features above. There is no arbitrary CLI-argument escape hatch.
 
-Verify wheel installation, portable platform tags/dependencies, notices,
-and smoke tests on each target before any public release.
-
 ### Reproduce native parity checks (Linux)
 
 Build the wheel above and install it in a fresh venv. From the repo root, compile the stock
@@ -146,38 +144,3 @@ JOCFORGE_CLI="$PWD/target/release/jocforge" JOCFORGE_C_FIXTURE=/tmp/jf-c.ec3 \
 The suite checks complete native output (not a decoded tolerance), irregular chunks versus one
 push, physical-role permutation, PTS and tail, invalid PCM and sample rate, and ADM subprocess
 failure. Advanced installed tests also compare raw JOC object budgets, Flat7x/Surround EX, CMAF, substream partition and LFE options, XML jobs/preflight, WAVE metering and raw PCM file options against the independent native CLI. Use your own temporary filenames when running concurrently.
-
-### Official release configuration (maintainers)
-
-The normal GitHub Release and crates.io publish jobs remain independent. The
-`Python wheels` workflow builds and install-tests Linux (manylinux_2_28 x86-64),
-Windows x86-64, and macOS ARM64 and Intel. On macOS, each wheel has one native
-architecture and the stricter deployment floor of both bundled Mach-O binaries,
-not the Python interpreter's universal2 tag. The Python support floor is 3.10; CI's
-native smoke interpreter is currently 3.12. Linux is repaired and audited in the
-official manylinux container. Native runtime dependencies not present on every
-target must be resolved before enabling publication.
-
-1. Confirm the official package name `jocforge` on PyPI. A missing package
-   does not reserve the name.
-2. On PyPI, configure a pending GitHub Trusted Publisher (or a trusted publisher
-   on the existing project, if applicable). Use project `jocforge`, owner
-   `chyinan`, repository `JOCForge`, workflow `release.yml`, environment
-   `pypi`. See [PyPI documentation](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/).
-3. In GitHub, configure environment `pypi` for protected release tags; enable
-   required review as desired. Run **Python wheels** manually on the candidate
-   revision and inspect all four tested artifact jobs. PRs touching Python
-   package/ABI/workflow inputs also run wheel tests. These runs never publish.
-4. After verifying the candidate and publisher setup, set the repository Actions
-   variable `PUBLISH_PYPI=true`. Only a newly-created stable `vX.Y.Z` Git tag
-   will trigger publication. Rust CLI/C ABI and Python release versions must
-   match the tag. The publish job also verifies the tag commit is on main,
-   the GitHub Release is non-draft/non-prerelease, and all four tested wheels
-   have matching immutable version metadata and platform tags. OIDC is granted
-   only to the publishing job. No PyPI password or API token is needed.
-5. If an upload partially succeeds, check the version and registry hashes first.
-   Do not silently overwrite or skip different artifacts; publish only a
-   reviewed missing file set, or use a new release. PyPI files are immutable.
-
-This builds platform binary wheels only, with no implicit source distribution.
-No package account/publisher settings or repository variable are changed by this code.
