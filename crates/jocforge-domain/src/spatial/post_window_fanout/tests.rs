@@ -222,7 +222,7 @@ fn callback_fanout_binds_the_before_owner_without_claiming_an_after_root() {
         transaction_id.clone(),
         CallbackPhase::Normal,
         source_axis_fixture(&after_proposal_identity(&machine), SOURCE_COUNT),
-        vec![0.0; PAYLOAD_SAMPLE_COUNT],
+        PostWindowSamples::Flat(vec![0.0; PAYLOAD_SAMPLE_COUNT]),
     )
     .unwrap();
     let (features, spatial_audio) = proposal.fanout();
@@ -285,6 +285,43 @@ fn fanout_keeps_only_present_ids_on_a_46_source_axis() {
     assert_eq!(
         current_features.payload_byte_count(),
         (46 * SAMPLES_PER_SOURCE * std::mem::size_of::<u32>()) as u64
+    );
+}
+
+#[test]
+fn rows_preserve_canonical_bytes_and_reject_malformed_samples() {
+    let mut rows = vec![vec![0_u32; SAMPLES_PER_SOURCE]; SOURCE_COUNT];
+    rows[0][0] = (-0.0_f32).to_bits();
+    rows[2][1023] = 1.25_f32.to_bits();
+    rows[2][1024] = (-3.5_f32).to_bits();
+    let mut digest = Sha256::new();
+    for word in rows.iter().flatten() {
+        digest.update(word.to_le_bytes());
+    }
+    let (samples, hash) = PostWindowSamples::Rows(&rows)
+        .pack(PAYLOAD_SAMPLE_COUNT)
+        .unwrap();
+    assert_eq!(hash.0, <[u8; 32]>::from(digest.finalize()));
+    assert!(
+        samples
+            .iter()
+            .zip(rows.iter().flatten())
+            .all(|(sample, word)| sample.to_bits() == *word)
+    );
+    rows[1][0] = f32::INFINITY.to_bits();
+    assert_eq!(
+        PostWindowSamples::Rows(&rows)
+            .pack(PAYLOAD_SAMPLE_COUNT)
+            .unwrap_err(),
+        PostWindowFanoutError::NonFinitePayload
+    );
+    rows[1].pop();
+    rows[2].push(0);
+    assert_eq!(
+        PostWindowSamples::Rows(&rows)
+            .pack(PAYLOAD_SAMPLE_COUNT)
+            .unwrap_err(),
+        PostWindowFanoutError::PayloadShape
     );
 }
 

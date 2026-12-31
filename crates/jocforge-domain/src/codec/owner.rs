@@ -736,9 +736,6 @@ fn validate_publication(
     }
 
     let output_after = output_after.ok_or(CodecOwnerStageError::MissingDurableAppend)?;
-    let receipt = output_after
-        .durable_append_receipt()
-        .ok_or(CodecOwnerStageError::MissingDurableAppend)?;
     let au_index = source
         .checked_sub(SUPPRESSED_SOURCE_COUNT)
         .ok_or(CodecOwnerStageError::DurableAppendMismatch)?;
@@ -750,14 +747,35 @@ fn validate_publication(
         .checked_add(1)
         .ok_or(CodecOwnerStageError::DurableAppendMismatch)?;
     let expected_attempt = accepted_frame.attempt_id.value().to_string();
-    let published_au_matches = matches!(
-        output_after.receipt(),
-        OutputSourceCommitReceipt::Published(commit) if commit.au_index() == expected_au
-    );
-    if !published_au_matches
-        || output_after.after_owner().next_source_index().value() != expected_next_source
-        || output_after.after_owner().configuration().attempt_id() != expected_attempt.as_str()
-        || output_after.after_owner().configuration().frame_bytes() != accepted_frame.frame_bytes
+    let owner = output_after.after_owner();
+    if owner.next_source_index().value() != expected_next_source
+        || owner.configuration().attempt_id() != expected_attempt.as_str()
+        || owner.configuration().frame_bytes() != accepted_frame.frame_bytes
+    {
+        return Err(CodecOwnerStageError::DurableAppendMismatch);
+    }
+    if let OutputSourceCommitReceipt::ProvisionalPair {
+        au_index,
+        offset,
+        length,
+        sha256,
+    } = output_after.receipt()
+    {
+        return if owner.configuration().flat7x_target().is_some()
+            && au_index == expected_au
+            && offset == expected_offset
+            && length == accepted_frame.frame_bytes
+            && sha256 == accepted_frame.frame_sha256
+        {
+            Ok(())
+        } else {
+            Err(CodecOwnerStageError::DurableAppendMismatch)
+        };
+    }
+    let receipt = output_after
+        .durable_append_receipt()
+        .ok_or(CodecOwnerStageError::MissingDurableAppend)?;
+    if !matches!(output_after.receipt(), OutputSourceCommitReceipt::Published(commit) if commit.au_index() == expected_au)
         || receipt.attempt_id() != expected_attempt.as_str()
         || receipt.au_index() != expected_au
         || receipt.offset() != expected_offset

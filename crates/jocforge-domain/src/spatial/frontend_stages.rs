@@ -346,18 +346,13 @@ fn stage_meter_frontend_features_for_phase(
         return Err(FrontendFeatureStageError::MeterFrameIdentity);
     }
 
-    let installed48_payload = installed48_frame
-        .rows()
-        .iter()
-        .flat_map(|row| row.iter().copied().map(f32::from_bits))
-        .collect::<Vec<_>>();
     let render = PostWindowRenderProposal::try_from_spatial_control_callback(
         SpatialControlMachine::render_authority(),
         owner,
         transaction_id,
         callback_phase,
         source_axis,
-        installed48_payload,
+        crate::spatial::post_window_fanout::PostWindowSamples::Rows(installed48_frame.rows()),
     )
     .map_err(FrontendFeatureStageError::PostWindow)?;
     let (current_features_audio, spatial_audio) = render.fanout();

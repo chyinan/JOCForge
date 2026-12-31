@@ -10,7 +10,7 @@ use super::{
     flat7x_d0_spectrum::Flat7xD0SpectrumBlock,
     grouped_quantizer::{
         GroupedPackObservation, MantissaBlockError, MantissaBlockItemInput, MantissaBlockOutput,
-        MantissaChannel, MantissaItemObservation, pack_block_mantissas,
+        MantissaChannel, MantissaItemObservation, pack_ordered_mantissas,
     },
 };
 
@@ -106,6 +106,6 @@ pub fn pack_flat7x_d0_mantissa_block(
         }
     }
 
-    let packed = pack_block_mantissas(&items)?;
+    let packed = pack_ordered_mantissas(&items)?;
     Ok(Flat7xD0MantissaBlock { packed })
 }

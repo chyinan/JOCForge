@@ -25,7 +25,7 @@ use super::frame_syntax::{
     SelectedComplexityIndexTypeA,
 };
 use super::grouped_quantizer::{
-    MantissaBlockError, MantissaBlockItemInput, MantissaChannel, pack_block_mantissas,
+    MantissaBlockError, MantissaBlockItemInput, MantissaChannel, pack_ordered_mantissas,
 };
 use crate::analysis::source_frame::{SharedAnalysisIdentity, SharedAnalysisReceipt};
 use crate::integrity::crc16::eac3_crc16;
@@ -1006,7 +1006,7 @@ fn write_frame_body(
         let Some(bap_frame) = bap_frame else {
             continue;
         };
-        let mantissas = pack_block_mantissas(&mantissa_items_for_block(plan, bap_frame, block)?)
+        let mantissas = pack_ordered_mantissas(&mantissa_items_for_block(plan, bap_frame, block)?)
             .map_err(|error| BuildError::Mantissa { block, error })?;
         *mantissa_bit_count = mantissas.bit_count();
         append_mantissa_bits(writer, &mantissas)?;

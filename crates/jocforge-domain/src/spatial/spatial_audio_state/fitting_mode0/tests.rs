@@ -315,7 +315,7 @@ fn stage_success_case(
         s09: S09InputView {
             parent: &parent,
             phase,
-            lanes: &s09_lanes,
+            carriers: S09Carriers::Raw(&s09_lanes),
         },
         targets: TargetInputView {
             parent: &parent,
@@ -337,15 +337,43 @@ fn stage_success_case(
             .expect("descriptor gain fits U32"),
         },
     };
-    stage_mode0_fitting(
-        input,
-        Mode0FittingProviderInput::Ready {
-            functional: &provider_set.0,
-            fft: &provider_set.1,
-            descriptor: &provider_set.2,
-        },
+    let providers = Mode0FittingProviderInput::Ready {
+        functional: &provider_set.0,
+        fft: &provider_set.1,
+        descriptor: &provider_set.2,
+    };
+    let raw = stage_mode0_fitting(input, providers).expect("direct mode0 fitting succeeds");
+    let mut model = ModelState::cold();
+    model.analysis_history = receiver_before.clone();
+    let samples: [Vec<FiniteF32>; 6] = std::array::from_fn(|lane| {
+        s09_rows[lane]
+            .iter()
+            .map(|&value| FiniteF32::new(value).unwrap())
+            .collect()
+    });
+    let lanes = std::array::from_fn(|lane| samples[lane].as_slice());
+    let analysis = super::super::receiver_mode1::analyze_receiver_lanes(
+        &model,
+        &lanes,
+        &provider_set.0,
+        &provider_set.1,
     )
-    .expect("direct mode0 fitting succeeds")
+    .unwrap();
+    assert!(equal_history_rows(
+        &analysis.history_after,
+        &expected_receiver_after
+    ));
+    let mut reused = input;
+    reused.s09.carriers = S09Carriers::Analyzed(&analysis.spectra);
+    let fitted = stage_mode0_fitting(reused, providers).expect("receiver reuse succeeds");
+    assert_eq!(fitted.carrier_raw_analysis, raw.carrier_raw_analysis);
+    assert_eq!(fitted.carrier_windows48, raw.carrier_windows48);
+    assert_eq!(fitted.target_windows48, raw.target_windows48);
+    assert_eq!(
+        canonical_after(&fitted.after_state),
+        canonical_after(&raw.after_state)
+    );
+    raw
 }
 
 #[test]
@@ -612,7 +640,7 @@ fn run_error_case(id: &str) -> Mode0FittingError {
         s09: S09InputView {
             parent: &parent,
             phase,
-            lanes: &s09_lanes,
+            carriers: S09Carriers::Raw(&s09_lanes),
         },
         targets: TargetInputView {
             parent: &parent,

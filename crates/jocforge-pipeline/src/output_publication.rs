@@ -55,6 +55,10 @@ pub struct ProgrammeOutputStaging {
     staging_owner_id: OutputStagingOwnerId,
     configuration: OutputConfiguration,
     flat7x_pair_owner: Option<Flat7xAuOutputOwner>,
+    #[cfg(not(target_arch = "wasm32"))]
+    batch_pairs: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pending: Option<jocforge_application::flat7x_pair_output::PendingFlat7xBatch>,
 }
 
 #[derive(Debug)]
@@ -115,7 +119,36 @@ impl ProgrammeOutputStaging {
             staging_owner_id: binding.staging_owner_id().clone(),
             configuration,
             flat7x_pair_owner: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            batch_pairs: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending: None,
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn enable_pair_batching(&mut self) {
+        self.batch_pairs = true;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn flush_ready_batch(
+        &mut self,
+        binding: &ProgrammeOutputBinding,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<u64>, String> {
+        if !self.pending.as_ref().is_some_and(|batch| batch.ready()) {
+            return Ok(None);
+        }
+        let batch = self.pending.take().expect("ready batch");
+        let owner = self
+            .ensure_open(binding)
+            .map_err(|err| format!("batch staging: {err:?}"))?
+            .commit_flat7x_batch(batch, cancelled)
+            .map_err(|err| format!("batch commit: {err}"))?;
+        let length = owner.durable_length();
+        self.flat7x_pair_owner = Some(owner);
+        Ok(Some(length))
     }
 
     pub(crate) fn take_flat7x_pair_output_owner(
@@ -124,6 +157,10 @@ impl ProgrammeOutputStaging {
     ) -> Result<Flat7xAuOutputOwner, OutputPublicationError> {
         self.validate_binding(binding)
             .map_err(OutputPublicationError::Binding)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(batch) = self.pending.take() {
+            return Ok(batch.into_staging_owner());
+        }
         if let Some(owner) = self.flat7x_pair_owner.take() {
             return Ok(owner);
         }
@@ -257,6 +294,10 @@ impl ProgrammeOutputStaging {
 
     /// Marks the whole attempt unusable after a fatal parent-stage failure.
     pub fn abandon_attempt(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.pending = None;
+        }
         if let Some(staging) = self.inner.as_mut() {
             staging.abandon();
         }
@@ -333,14 +374,33 @@ impl ProgrammeOutputStaging {
         binding: &ProgrammeOutputBinding,
         pair_proposal: Flat7xAuAppendProposal<'a>,
         output_proposal: ProgrammeOutputSourceProposal,
-    ) -> Result<
-        (Flat7xAuOutputAfterProposal<'a>, OutputSourceAfterProposal),
-        Flat7xPairOutputAppendFailure,
-    > {
+    ) -> Result<OutputSourceAfterProposal, Flat7xPairOutputAppendFailure> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.batch_pairs {
+            if let Err(reason) = self.validate_flat7x_append(binding, &pair_proposal) {
+                return Err(Flat7xPairOutputAppendFailure::Output(
+                    Flat7xOutputAppendFailure::Rejected {
+                        reason,
+                        retirement: pair_proposal.retire_staging_failure(),
+                    },
+                ));
+            }
+            let OutputSourceProposal::Append(append) = output_proposal.into_proposal() else {
+                return Err(Flat7xPairOutputAppendFailure::OutputOwner(
+                    OutputOwnerError::AuOrder,
+                ));
+            };
+            let output = append
+                .stage_provisional_pair(&pair_proposal)
+                .map_err(Flat7xPairOutputAppendFailure::OutputOwner)?;
+            self.pending = Some(
+                jocforge_application::flat7x_pair_output::PendingFlat7xBatch::start(pair_proposal),
+            );
+            return Ok(output);
+        }
         let pair_after = self
             .append_flat7x_au(binding, pair_proposal)
             .map_err(Flat7xPairOutputAppendFailure::Output)?;
-        self.flat7x_pair_owner = Some(pair_after.after_owner().clone());
 
         match output_proposal.into_proposal() {
             OutputSourceProposal::Append(append) => {
@@ -351,7 +411,8 @@ impl ProgrammeOutputStaging {
                 let output_after = append
                     .complete(receipt)
                     .map_err(Flat7xPairOutputAppendFailure::OutputOwner)?;
-                Ok((pair_after, output_after))
+                self.flat7x_pair_owner = Some(pair_after.into_after_owner());
+                Ok(output_after)
             }
             OutputSourceProposal::Suppressed(_) => Err(Flat7xPairOutputAppendFailure::OutputOwner(
                 OutputOwnerError::AuOrder,

@@ -93,7 +93,7 @@ impl fmt::Display for Flat7xElementaryStreamStageIoError {
 
 impl Error for Flat7xElementaryStreamStageIoError {}
 
-/// Copies and verifies a completed pair ledger with memory bounded by one AU and two readback buffers.
+/// Copies verified access units in bounded batches, then verifies the durable file in full.
 pub fn stage_flat7x_file_to_file<'a>(
     source: &mut File,
     file: &mut File,
@@ -119,18 +119,29 @@ pub fn stage_flat7x_file_to_file<'a>(
         ));
     }
     source.rewind().map_err(io_error(Preflight))?;
-    let mut au = vec![0; verifier.au_bytes()];
+    const BATCH_BYTES: usize = 256 * 1024;
+    let au_bytes = verifier.au_bytes();
+    let mut batch = vec![0; (BATCH_BYTES / au_bytes).max(1) * au_bytes];
     let mut written = 0;
     while written < length {
-        source.read_exact(&mut au).map_err(io_error(Preflight))?;
-        verifier.accept_access_unit(&au).map_err(|_| {
+        let count = usize::try_from((length - written).min(batch.len() as u64)).map_err(|_| {
             failed(
                 Preflight,
-                Flat7xElementaryStreamStageIoFailure::StageReceiptRejected,
+                Flat7xElementaryStreamStageIoFailure::ProposalExtentMismatch,
             )
         })?;
-        file.write_all(&au).map_err(io_error(WritePhase))?;
-        written += au.len() as u64;
+        let bytes = &mut batch[..count];
+        source.read_exact(bytes).map_err(io_error(Preflight))?;
+        for au in bytes.chunks(au_bytes) {
+            verifier.accept_access_unit(au).map_err(|_| {
+                failed(
+                    Preflight,
+                    Flat7xElementaryStreamStageIoFailure::StageReceiptRejected,
+                )
+            })?;
+        }
+        file.write_all(bytes).map_err(io_error(WritePhase))?;
+        written += count as u64;
     }
     file.flush().map_err(io_error(Flush))?;
     file.sync_all().map_err(io_error(FileSync))?;
@@ -144,8 +155,8 @@ pub fn stage_flat7x_file_to_file<'a>(
     }
     source.rewind().map_err(io_error(Readback))?;
     file.rewind().map_err(io_error(Readback))?;
-    let mut source_buffer = [0; 8192];
-    let mut read_buffer = [0; 8192];
+    let mut source_buffer = batch;
+    let mut read_buffer = vec![0; source_buffer.len()];
     let mut remaining = length;
     let mut digest = Sha256::new();
     while remaining > 0 {

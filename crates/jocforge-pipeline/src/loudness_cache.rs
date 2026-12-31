@@ -87,7 +87,7 @@ fn directory() -> Option<PathBuf> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct MeasuredProgramme {
+pub(crate) struct MeasuredProgramme {
     key: [u8; 32],
     terminal: [u8; 32],
     cold: [u8; 32],
@@ -101,6 +101,26 @@ struct CacheFile {
 }
 
 impl MeasuredProgramme {
+    // Bind only this attempt's numeric result to its completed resource digest.
+    // The provisional scan never enters the persistent loudness cache.
+    pub(crate) fn bind_fresh(
+        self,
+        prepared: &PreparedJobInput,
+        attempt: AttemptId,
+    ) -> Result<AcceptedMeasurement, EncodeRequestError> {
+        reuse_programme_measurement(
+            prepared,
+            attempt,
+            cache_key(prepared),
+            self.terminal,
+            self.cold,
+            &self.measurement,
+        )
+        .map_err(|error| {
+            EncodeRequestError::SourcePipeline(format!("fresh measurement binding: {error:?}"))
+        })
+    }
+
     fn checksum(&self) -> [u8; 32] {
         Sha256::digest(serde_json::to_vec(self).expect("measurement contains only scalar data"))
             .into()
@@ -265,6 +285,62 @@ pub(crate) fn measure_for_encode(
             Err(error) => eprintln!("Loudness cache unavailable: {error}"),
         }
     }
+    let (reference, pass) =
+        measure_current(prepared, parsed, attempt, supplements, progress, cancelled)?;
+    if let (Some(path), Some(_lock)) = (path, locked) {
+        let result = MeasuredProgramme {
+            key,
+            terminal: *reference.state_sha256(),
+            cold: *reference.cold_sha256(),
+            measurement: pass
+                .candidate()
+                .terminal_measurement()
+                .measurement()
+                .clone(),
+        };
+        if let Err(error) = store(&path, result) {
+            eprintln!("Could not save loudness cache: {error}");
+        }
+    }
+    Ok((reference, pass.into_dependents()))
+}
+
+pub(crate) fn measure_fresh(
+    prepared: &PreparedJobInput,
+    parsed: &ParsedRiffPcm24<'_>,
+    attempt: AttemptId,
+    supplements: jocforge_io::provider::ProviderTree<'_>,
+    progress: Progress<'_>,
+    cancelled: &AtomicBool,
+) -> Result<MeasuredProgramme, EncodeRequestError> {
+    let (reference, pass) =
+        measure_current(prepared, parsed, attempt, supplements, progress, cancelled)?;
+    Ok(MeasuredProgramme {
+        key: cache_key(prepared),
+        terminal: *reference.state_sha256(),
+        cold: *reference.cold_sha256(),
+        measurement: pass
+            .candidate()
+            .terminal_measurement()
+            .measurement()
+            .clone(),
+    })
+}
+
+fn measure_current(
+    prepared: &PreparedJobInput,
+    parsed: &ParsedRiffPcm24<'_>,
+    attempt: AttemptId,
+    supplements: jocforge_io::provider::ProviderTree<'_>,
+    progress: Progress<'_>,
+    cancelled: &AtomicBool,
+) -> Result<
+    (
+        MeterOwnerStateReference,
+        crate::meter_prepass::SelectedMeterPrepass,
+    ),
+    EncodeRequestError,
+> {
     eprintln!("Starting full-file Meter prepass...");
     let mut bar = ProgressBar::new("Meter prepass");
     let pass = run_meter_with_providers(
@@ -288,6 +364,9 @@ pub(crate) fn measure_for_encode(
             EncodeRequestError::MeterPrepass(error)
         }
     })?;
+    parsed
+        .verify_source_pass()
+        .map_err(EncodeRequestError::Riff)?;
     bar.finish();
     report_loudness(pass.candidate().terminal_measurement().measurement());
     if cancelled.load(Ordering::Relaxed) {
@@ -297,22 +376,7 @@ pub(crate) fn measure_for_encode(
         MeterOwnerStateReference::from_root(pass.terminal_meter_root()).map_err(|error| {
             EncodeRequestError::SourcePipeline(format!("terminal measurement: {error:?}"))
         })?;
-    if let (Some(path), Some(_lock)) = (path, locked) {
-        let result = MeasuredProgramme {
-            key,
-            terminal: *reference.state_sha256(),
-            cold: *reference.cold_sha256(),
-            measurement: pass
-                .candidate()
-                .terminal_measurement()
-                .measurement()
-                .clone(),
-        };
-        if let Err(error) = store(&path, result) {
-            eprintln!("Could not save loudness cache: {error}");
-        }
-    }
-    Ok((reference, pass.into_dependents()))
+    Ok((reference, pass))
 }
 
 #[cfg(test)]

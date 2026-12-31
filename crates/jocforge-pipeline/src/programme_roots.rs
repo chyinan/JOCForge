@@ -633,6 +633,7 @@ impl<'a> ProgrammeOwnerRoots<'a> {
                 advance
                     .append
                     .as_ref()
+                    .filter(|append| append.durable)
                     .map_or(0, |append| append.bytes_written),
             ))
             .ok_or_else(|| "durable output length overflow".to_owned())?;
@@ -705,11 +706,12 @@ impl<'a> ProgrammeOwnerRoots<'a> {
                 }
             }
             (Some(expected_au_index), Some(append)) => {
+                let provisional = flat7x_selected && matches!(advance.output_after.receipt(),
+                    jocforge_application::output_publication::OutputSourceCommitReceipt::ProvisionalPair { .. });
                 if append.au_index != expected_au_index
                     || append.bytes_written != self.output.output_configuration().frame_bytes()
                     || append.crc_residual != 0
-                    || !append.file_fsync
-                    || !append.durable
+                    || append.file_fsync == provisional || append.durable == provisional
                     || advance.metadata_container_bytes.is_none()
                     || !matches!(
                         advance.f14k_source.outcome(),
@@ -842,6 +844,22 @@ impl<'a> ProgrammeOwnerRoots<'a> {
             owner_receipts,
         };
         Ok((after, receipt))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn record_verified_batch(&mut self, length: u64) -> Result<(), String> {
+        let config = self.output.output_configuration();
+        if config.flat7x_target().is_none()
+            || length <= self.durable_bytes
+            || self
+                .published_aus
+                .checked_mul(u64::from(config.frame_bytes()))
+                != Some(length)
+        {
+            return Err("batch length differs from the staged AU clock".into());
+        }
+        self.durable_bytes = length;
+        Ok(())
     }
 
     pub fn is_complete_for_eof(&self) -> bool {

@@ -320,6 +320,31 @@ impl AtomicOutputStaging {
         result
     }
 
+    /// Sync and verify a complete batch or the final tail before releasing its owner.
+    pub fn commit_flat7x_batch(
+        &mut self,
+        batch: jocforge_domain::publication::PendingFlat7xBatch,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> std::io::Result<jocforge_domain::publication::Flat7xAuOutputOwner> {
+        let result = match self.file.as_mut() {
+            Some(file)
+                if matches!(self.state, SessionState::Open)
+                    && batch.attempt_id() == self.attempt_id
+                    && batch.ready() =>
+            {
+                crate::flat7x_batch::commit_flat7x_batch(file, batch, cancelled)
+            }
+            _ => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid batch or staging attempt",
+            )),
+        };
+        if result.is_err() {
+            self.abandon();
+        }
+        result
+    }
+
     /// Appends one complete Flat7x I0+D0 pair through the same attempt-scoped staging handle.
     ///
     /// The pair proposal is consumed on every outcome. Any state, attempt, or IO failure retires

@@ -10,7 +10,9 @@ use super::{
         D0Block2SkipFieldInput, D0BlockTwoAudioSpans, D0FrameAudioBlockInput, OpaqueD0AudioBitSpan,
     },
     exponent_packing::Eac3ExponentRowWriteError,
-    flat7x_d0_exponents::{Flat7xD0ExponentRow, write_flat7x_d0_d15_exponent_row},
+    flat7x_d0_exponents::{
+        D0ExponentStrategy, Flat7xD0ExponentRow, write_flat7x_d0_d15_exponent_row,
+    },
     flat7x_d0_frame_controls::Flat7xD0AudioFrameControlPolicy,
     flat7x_d0_mantissa::{
         Flat7xD0AudioBlockIndex, Flat7xD0MantissaBlock, Flat7xD0MantissaInput,
@@ -284,13 +286,11 @@ pub fn write_flat7x_d0_audio_block(
 pub fn measure_flat7x_d0_audio_block_bit_cost(
     input: &Flat7xD0AudioBlockInput<'_>,
 ) -> Result<Flat7xD0AudioBlockBitCost, Flat7xD0AudioBlockError> {
-    if input
-        .exponent_rows
-        .iter()
-        .any(|row| row.strategy() != input.frame_control_policy.strategy())
-    {
-        return Err(Flat7xD0AudioBlockError::ExponentStrategyMismatch);
-    }
+    let prefix_bits = measure_block_prefix(
+        input.exponent_rows,
+        input.dynamic_range_code,
+        input.frame_control_policy.strategy(),
+    )?;
     let control_q = input.frame_control_policy.allocation_candidate().value();
     let frame_q = input.bap_frame.candidate();
     if frame_q != control_q {
@@ -313,6 +313,14 @@ pub fn measure_flat7x_d0_audio_block_bit_cost(
             .ok_or(Flat7xD0AudioBlockError::BitCountOverflow)?;
     }
 
+    measure_d0_counts(bap_counts, prefix_bits, input.block_index.value())
+}
+
+pub(super) fn measure_d0_counts(
+    bap_counts: [u32; 16],
+    prefix_bits: u32,
+    block_index: u8,
+) -> Result<Flat7xD0AudioBlockBitCost, Flat7xD0AudioBlockError> {
     let mut mantissa_bits = 0_u32;
     for (bap, count) in bap_counts.into_iter().enumerate() {
         if count == 0 || bap == 0 {
@@ -332,8 +340,7 @@ pub fn measure_flat7x_d0_audio_block_bit_cost(
             )
             .ok_or(Flat7xD0AudioBlockError::BitCountOverflow)?;
     }
-    let prefix_bits = measure_prefix_before_skipfield(input)?;
-    let skip_flag_bits = u32::from(input.block_index.value() != 2);
+    let skip_flag_bits = u32::from(block_index != 2);
     let bit_length = prefix_bits
         .checked_add(skip_flag_bits)
         .and_then(|value| value.checked_add(mantissa_bits))
@@ -356,15 +363,20 @@ pub fn measure_flat7x_d0_audio_block_bit_cost(
     })
 }
 
-fn measure_prefix_before_skipfield(
-    input: &Flat7xD0AudioBlockInput<'_>,
+pub(super) fn measure_block_prefix(
+    exponent_rows: &[Flat7xD0ExponentRow; FLAT7X_D0_BAP_CHANNEL_COUNT],
+    dynamic_range_code: Option<u8>,
+    strategy: D0ExponentStrategy,
 ) -> Result<u32, Flat7xD0AudioBlockError> {
+    if exponent_rows.iter().any(|row| row.strategy() != strategy) {
+        return Err(Flat7xD0AudioBlockError::ExponentStrategyMismatch);
+    }
     let dynamic_range_bits = 1_u32
-        .checked_add(u32::from(input.dynamic_range_code.is_some()) * 8)
+        .checked_add(u32::from(dynamic_range_code.is_some()) * 8)
         .ok_or(Flat7xD0AudioBlockError::BitCountOverflow)?;
     let per_channel_exponent_and_gain_bits = 4_u32
         .checked_add(
-            u32::try_from(input.exponent_rows[0].groups().len())
+            u32::try_from(exponent_rows[0].groups().len())
                 .map_err(|_| Flat7xD0AudioBlockError::BitCountOverflow)?
                 .checked_mul(7)
                 .ok_or(Flat7xD0AudioBlockError::BitCountOverflow)?,

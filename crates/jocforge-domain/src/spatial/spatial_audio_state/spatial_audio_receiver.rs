@@ -8,7 +8,8 @@ use super::{
         apply_descriptor_gain, stage_descriptor_control,
     },
     receiver_mode1::{
-        ReceiverAnalysis, ReceiverSurroundOutput, analyze_receiver_lanes, process_surround_lanes,
+        CarrierAnalysisSpectra, ReceiverSurroundOutput, analyze_receiver_lanes,
+        process_surround_lanes,
     },
 };
 use crate::{
@@ -275,7 +276,8 @@ pub(super) struct SpatialAudioReceiverProposal {
     pub(super) target_qmf_input: [Box<[f32]>; 15],
     pub(super) geometry_rows_before: [JocGeometryRowState; 16],
     pub(super) geometry_rows_after: [JocGeometryRowState; 16],
-    pub(super) s09_input: [Box<[FiniteF32]>; 6],
+    /// The five ordered carrier spectra used by the surround processor, before its filters.
+    pub(super) carrier_spectra: CarrierAnalysisSpectra,
     pub(super) final_six: [Box<[FiniteF32]>; 6],
     pub(super) after: ModelState,
     #[cfg(test)]
@@ -346,9 +348,7 @@ pub(super) fn stage_spatial_audio_receiver(
     #[cfg(test)]
     let lane3_before_postfilter = receiver_lanes[3].clone();
     filter_lfe_lane(&mut input.before, &mut receiver_lanes[3], providers)?;
-    let s09_input = clone_lanes(&receiver_lanes);
-
-    let finite_s09 = finite_lanes(&s09_input)?;
+    let finite_s09 = finite_lanes(&receiver_lanes)?;
     let finite_s09_refs: [&[FiniteF32]; LANE_COUNT] =
         std::array::from_fn(|lane| finite_s09[lane].as_ref());
     let analysis = analyze_receiver_lanes(
@@ -365,7 +365,7 @@ pub(super) fn stage_spatial_audio_receiver(
         providers.fft,
     )
     .map_err(|_| SpatialAudioReceiverError::NumericNonfinite)?;
-    let surround_pcm = apply_receiver_after(&mut input.before, analysis, surround);
+    let surround_pcm = apply_receiver_after(&mut input.before, analysis.history_after, surround);
     receiver_lanes[4] = finite_values_to_f32(&surround_pcm[0]);
     receiver_lanes[5] = finite_values_to_f32(&surround_pcm[1]);
 
@@ -422,14 +422,14 @@ pub(super) fn stage_spatial_audio_receiver(
 
     let delayed_and_scaled = post_s09_delay_and_scale(&mut input.before, &receiver_lanes)?;
     let final_six = second_ring(&mut input.before, &delayed_and_scaled)?;
-    let s09_input = finite_lanes(&s09_input)?;
+
     let final_six = finite_lanes(&final_six)?;
     #[cfg(test)]
     let trace = ReceiverStageTrace {
         preconditioned,
         lane3_before_postfilter,
-        lane3_after_postfilter: s09_input[3].iter().map(|sample| sample.value()).collect(),
-        s09_input: flatten_finite_lanes(&s09_input),
+        lane3_after_postfilter: finite_s09[3].iter().map(|sample| sample.value()).collect(),
+        s09_input: flatten_finite_lanes(&finite_s09),
         descriptor_input,
     };
     Ok(SpatialAudioReceiverProposal {
@@ -457,7 +457,7 @@ pub(super) fn stage_spatial_audio_receiver(
         target_qmf_input,
         geometry_rows_before,
         geometry_rows_after,
-        s09_input,
+        carrier_spectra: analysis.spectra,
         final_six,
         after: input.before,
         #[cfg(test)]
@@ -1047,10 +1047,10 @@ fn filter_lfe_lane(
 
 fn apply_receiver_after(
     state: &mut ModelState,
-    analysis: ReceiverAnalysis,
+    history_after: [[RawBytes; 9]; 5],
     surround: ReceiverSurroundOutput,
 ) -> [Box<[FiniteF32]>; 2] {
-    state.analysis_history = analysis.history_after;
+    state.analysis_history = history_after;
     state.qmf_delay_history = surround.delay_after;
     state.qmf_fir_history = surround.fir_after;
     state.synthesis_history = surround.synthesis_after;

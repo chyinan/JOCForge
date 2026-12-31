@@ -63,7 +63,6 @@ pub fn encode_ac3_core(
     bsi: &crate::codec_source_bridge::Flat7xD0BsiSourceInputs,
     include_lfe: bool,
 ) -> Result<[u8; 2560], String> {
-    use jocforge_domain::codec::ac3_audio_block::produce_i0_audio_block_series_with_lfe;
     let budget = I0AudioBlockSeriesBudget::new(20480);
     let mut policy = flat7x_i0_audio_block_policy_v1(
         I0BapCandidateQ::new(0).ok_or("invalid AC-3 quantization code")?,
@@ -86,12 +85,17 @@ pub fn encode_ac3_core(
         for block in &mut policy.blocks {
             block.candidate_q = q;
         }
-        let series =
-            match produce_i0_audio_block_series_with_lfe(numeric, policy, budget, include_lfe) {
-                Ok(s) => s,
-                Err(I0AudioBlockSeriesError::AudioBlockBudgetExceeded { .. }) => continue,
-                Err(e) => return Err(format!("AC-3 audio blocks: {e:?}")),
-            };
+        let series = match produce_i0_audio_block_series_with_probe(
+            numeric,
+            policy,
+            budget,
+            include_lfe,
+            probe.as_ref(),
+        ) {
+            Ok(s) => s,
+            Err(I0AudioBlockSeriesError::AudioBlockBudgetExceeded { .. }) => continue,
+            Err(e) => return Err(format!("AC-3 audio blocks: {e:?}")),
+        };
         match assemble_flat7x_i0_audio_with_bsi(
             Flat7xI0D0TargetPlan::approved_contract(),
             numeric.identity(),
@@ -829,7 +833,10 @@ pub fn assemble_flat7x_i0_frame_candidate_from_binding(
     )
 }
 
-fn assemble_flat7x_i0_frame_candidate_from_series(
+pub use jocforge_domain::codec::ac3_audio_block::produce_i0_audio_block_series_with_probe;
+
+/// Assemble only from a completed block series bound to the same source and generation.
+pub fn assemble_flat7x_i0_frame_candidate_from_series(
     binding: &Flat7xPairSourceBinding<'_>,
     i0_audio_blocks: &I0AudioBlockSeriesCandidate,
     source_generation_receipt: &Flat7xD0SourceGenerationReceipt,
@@ -841,6 +848,8 @@ fn assemble_flat7x_i0_frame_candidate_from_series(
             != binding.target.reconstruction_layout()
         || binding.resolved_profile.codec_rate() != binding.target.d0().rate()
         || binding.source_index != binding.role_map_receipt.source_index()
+        || binding.role_map_receipt.shared_analysis_identity()
+            != i0_audio_blocks.receipt().source_identity()
         || binding.source_index != i0_audio_blocks.receipt().source_identity().source_index()
     {
         return Err(Flat7xPairSourceError::SourceIdentityMismatch);

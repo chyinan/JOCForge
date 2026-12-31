@@ -422,18 +422,13 @@ pub fn stage_spatial_control_installed48(
         regular_raw_history_bits,
         diffusion_after,
     } = rendered;
-    let postwindow_payload = postwindow_rows
-        .into_iter()
-        .flatten()
-        .map(f32::from_bits)
-        .collect();
     let post_window = PostWindowRenderProposal::try_from_spatial_control_callback(
         SpatialControlMachine::render_authority(),
         owner,
         transaction_id,
         phase,
         source_axis,
-        postwindow_payload,
+        crate::spatial::post_window_fanout::PostWindowSamples::Rows(&postwindow_rows),
     )
     .map_err(SpatialControlInstalled48Error::PostWindow)?;
 

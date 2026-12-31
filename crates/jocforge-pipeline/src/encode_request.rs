@@ -331,6 +331,8 @@ pub fn encode_browser_request(
         object_count: objects,
         surround_ex,
         resource,
+        fresh_input: false,
+        expected_sha256: None,
     })?;
     match product {
         RunProduct::Bytes(bytes) => Ok(bytes),
@@ -377,6 +379,77 @@ pub fn run_with_data_rate_and_joc_layout(
         joc_layout,
         EmdfCarriageProfile::DeployedCompat,
     )
+}
+
+/// Native ADM input with a digest supplied by the caller for cache lookup.
+/// The encoder verifies the bytes of every PCM pass before accepting its results.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_with_expected_sha256(
+    input_path: &Path,
+    output_path: &Path,
+    rate: CodecRateProfile,
+    layout: JocReconstructionLayout,
+    signalling: EmdfCarriageProfile,
+    expected_sha256: [u8; 32],
+) -> Result<(), EncodeRequestError> {
+    run_native_stream(
+        input_path,
+        output_path,
+        rate,
+        layout,
+        signalling,
+        Some(expected_sha256),
+        false,
+    )
+}
+
+/// Run both passes from this file, with no persistent measurement or prior hash.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_fresh_input(
+    input_path: &Path,
+    output_path: &Path,
+    rate: CodecRateProfile,
+    layout: JocReconstructionLayout,
+    signalling: EmdfCarriageProfile,
+) -> Result<(), EncodeRequestError> {
+    run_native_stream(
+        input_path,
+        output_path,
+        rate,
+        layout,
+        signalling,
+        None,
+        true,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_native_stream(
+    input_path: &Path,
+    output_path: &Path,
+    rate: CodecRateProfile,
+    layout: JocReconstructionLayout,
+    signalling: EmdfCarriageProfile,
+    expected_sha256: Option<[u8; 32]>,
+    fresh_input: bool,
+) -> Result<(), EncodeRequestError> {
+    resolve_encode_request_route(rate, layout)?;
+    run_encode_worker(EncodeWorkerRequest {
+        input_path,
+        output_path,
+        codec_rate: Some(rate),
+        authored_job_xml: None,
+        structure: (layout, signalling),
+        progress: None,
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+        topology: None,
+        object_count: JocObjectCount::Fifteen,
+        surround_ex: 1,
+        resource: None,
+        expected_sha256,
+        fresh_input,
+    })
+    .map(|_| ())
 }
 
 pub fn run_with_output_signalling(
@@ -1101,6 +1174,8 @@ pub fn encode_staged_file_with_structure(
         object_count: options.joc_objects,
         surround_ex: options.surround_ex,
         resource: None,
+        fresh_input: false,
+        expected_sha256: None,
     })
     .map(|_| ())
 }
@@ -1126,6 +1201,8 @@ fn run_worker_with_progress(
         object_count: JocObjectCount::Fifteen,
         surround_ex: 1,
         resource: None,
+        fresh_input: false,
+        expected_sha256: None,
     })
     .map(|_| ())
 }
@@ -1151,6 +1228,8 @@ pub fn encode_substream_layout(
         object_count: JocObjectCount::Fifteen,
         surround_ex: 1,
         resource: None,
+        fresh_input: false,
+        expected_sha256: None,
     })
     .map(|_| ())
 }
@@ -1188,6 +1267,8 @@ pub fn encode_xml_substream_layout(
         object_count: JocObjectCount::Fifteen,
         surround_ex: 1,
         resource: None,
+        fresh_input: false,
+        expected_sha256: None,
     })
     .map(|_| ())
 }
@@ -1258,6 +1339,8 @@ pub fn encode_native_with_ex(
         object_count,
         surround_ex,
         resource: None,
+        fresh_input: false,
+        expected_sha256: None,
     })
     .map(|_| ())
 }
@@ -1274,6 +1357,8 @@ struct EncodeWorkerRequest<'a> {
     object_count: JocObjectCount,
     surround_ex: u8,
     resource: Option<std::sync::Arc<[u8]>>,
+    fresh_input: bool,
+    expected_sha256: Option<[u8; 32]>,
 }
 
 fn run_encode_worker(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeRequestError> {
@@ -1335,6 +1420,67 @@ fn validate_signalling(
     }
 }
 
+fn prepare_stream_input<'a>(
+    parsed: jocforge_io::pcm::riff_pcm24::ParsedRiffPcm24<'a>,
+    run_identity: &CliRunIdentity,
+    job_xml: &[u8],
+    is_external_job_xml: bool,
+    codec_rate_override: Option<CodecRateProfile>,
+) -> Result<
+    (
+        jocforge_application::PreparedJobInput,
+        jocforge_io::pcm::riff_pcm24::ParsedRiffPcm24<'a>,
+    ),
+    EncodeRequestError,
+> {
+    let adm = parsed
+        .selected_adm_payloads()
+        .map_err(EncodeRequestError::Riff)?;
+    let wave = SelectedWaveDescriptor::new(
+        parsed.sample_rate_hz(),
+        parsed.channels(),
+        parsed.pcm_bits(),
+    );
+    let prepared = prepare_selected_job_input(
+        run_identity.programme.clone(),
+        job_xml,
+        wave,
+        parsed.total_samples(),
+        ResourceIdentity::new(parsed.source_sha256(), parsed.resource_bytes()),
+        SelectedAdmResourcePayloads::new(
+            adm.axml(),
+            adm.axml_offset(),
+            adm.chna(),
+            adm.chna_offset(),
+            adm.dbmd(),
+            adm.dbmd_offset(),
+        ),
+    )
+    .map_err(EncodeRequestError::PreparedInput)?;
+    if is_external_job_xml {
+        validate_external_job_configuration(&prepared)?;
+    }
+    if codec_rate_override
+        .is_some_and(|rate| prepared.configuration().selected_profile().codec_rate() != rate)
+    {
+        return Err(EncodeRequestError::UnsupportedDataRate);
+    }
+    let parsed = parsed
+        .with_adm_channel_projection(
+            prepared.graph().graph().bed_mix_sources(),
+            prepared.graph().graph().unused_file_channels(),
+        )
+        .map_err(EncodeRequestError::Riff)?
+        .with_render_timeline(prepared.configuration().render_timeline())
+        .map_err(EncodeRequestError::Riff)?;
+    let data_bytes =
+        u64::try_from(parsed.data_payload_bytes()).map_err(|_| EncodeRequestError::InputExtent)?;
+    let prepared = prepared
+        .bind_primary_control_rows(data_bytes)
+        .map_err(EncodeRequestError::PreparedInput)?;
+    Ok((prepared, parsed))
+}
+
 fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeRequestError> {
     use jocforge_application::flat7x_pair_source::SurroundExMode;
     let EncodeWorkerRequest {
@@ -1349,6 +1495,8 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         object_count,
         surround_ex,
         resource,
+        expected_sha256,
+        fresh_input,
     } = request;
     let (joc_layout, signalling) = structure;
     let surround_ex = match surround_ex {
@@ -1426,12 +1574,16 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         // The reader is native-only; the browser hands over resident bytes instead.
         #[cfg(not(target_arch = "wasm32"))]
         None if topology.is_none() => {
-            streamed_reader = std::sync::Mutex::new(Box::new(
-                jocforge_io::pcm::riff_pcm24::FileRiffDataReader::open(&input_path).map_err(
-                    |error| EncodeRequestError::InputFile(RiffPcm24FileReadError::from_io(error)),
-                )?,
-            )
-                as Box<dyn jocforge_io::pcm::riff_pcm24::RiffDataReader>);
+            let mut file = jocforge_io::pcm::riff_pcm24::FileRiffDataReader::open(&input_path)
+                .map_err(|error| {
+                    EncodeRequestError::InputFile(RiffPcm24FileReadError::from_io(error))
+                })?;
+            if fresh_input {
+                file = file.for_initial_measurement(run_identity.programme.as_str().as_bytes());
+            } else if let Some(expected) = expected_sha256 {
+                file = file.with_expected_sha256(expected);
+            }
+            streamed_reader = std::sync::Mutex::new(Box::new(file));
             parse_selected_riff_pcm24_streamed(&streamed_reader, None)
                 .map_err(EncodeRequestError::Riff)?
         }
@@ -1452,52 +1604,53 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
             parse_selected_riff_pcm24(&resident_resource, None).map_err(EncodeRequestError::Riff)?
         }
     };
-    let adm = parsed
-        .selected_adm_payloads()
-        .map_err(EncodeRequestError::Riff)?;
-    let wave = SelectedWaveDescriptor::new(
-        parsed.sample_rate_hz(),
-        parsed.channels(),
-        parsed.pcm_bits(),
-    );
-    let prepared = prepare_selected_job_input(
-        run_identity.programme.clone(),
+    let assets = unpack_provider_supplements().map_err(EncodeRequestError::MeterPrepass)?;
+    let (mut prepared, mut parsed) = prepare_stream_input(
+        parsed,
+        &run_identity,
         &job_xml,
-        wave,
-        parsed.total_samples(),
-        ResourceIdentity::new(parsed.source_sha256(), parsed.resource_bytes()),
-        SelectedAdmResourcePayloads::new(
-            adm.axml(),
-            adm.axml_offset(),
-            adm.chna(),
-            adm.chna_offset(),
-            adm.dbmd(),
-            adm.dbmd_offset(),
-        ),
-    )
-    .map_err(EncodeRequestError::PreparedInput)?;
-    if is_external_job_xml {
-        validate_external_job_configuration(&prepared)?;
-    }
-    if codec_rate_override
-        .is_some_and(|rate| prepared.configuration().selected_profile().codec_rate() != rate)
-    {
-        return Err(EncodeRequestError::UnsupportedDataRate);
-    }
+        is_external_job_xml,
+        codec_rate_override,
+    )?;
+    let fresh_measurement = if fresh_input {
+        let result = crate::loudness_cache::measure_fresh(
+            &prepared,
+            &parsed,
+            run_identity.attempt,
+            assets.tree(),
+            progress,
+            cancelled,
+        )?;
+        let verified = parsed
+            .reparse_streamed()
+            .map_err(EncodeRequestError::Riff)?;
+        let (bound, source) = prepare_stream_input(
+            verified,
+            &run_identity,
+            &job_xml,
+            is_external_job_xml,
+            codec_rate_override,
+        )?;
+        if bound.configuration().measurement_settings_identity()
+            != prepared.configuration().measurement_settings_identity()
+            || source.metadata_payloads() != parsed.metadata_payloads()
+            || source.data_offset() != parsed.data_offset()
+            || source.data_payload_bytes() != parsed.data_payload_bytes()
+            || source.block_align() != parsed.block_align()
+            || source.channels() != parsed.channels()
+            || source.pcm_bits() != parsed.pcm_bits()
+        {
+            return Err(EncodeRequestError::Riff(
+                jocforge_io::pcm::riff_pcm24::RiffPcm24Error::SourceDigestMismatch,
+            ));
+        }
+        prepared = bound;
+        parsed = source;
+        Some(result)
+    } else {
+        None
+    };
     let data_rate_kbps = prepared.configuration().bit_rate_kbps();
-    let parsed = parsed
-        .with_adm_channel_projection(
-            prepared.graph().graph().bed_mix_sources(),
-            prepared.graph().graph().unused_file_channels(),
-        )
-        .map_err(EncodeRequestError::Riff)?
-        .with_render_timeline(prepared.configuration().render_timeline())
-        .map_err(EncodeRequestError::Riff)?;
-    let data_bytes =
-        u64::try_from(parsed.data_payload_bytes()).map_err(|_| EncodeRequestError::InputExtent)?;
-    let prepared = prepared
-        .bind_primary_control_rows(data_bytes)
-        .map_err(EncodeRequestError::PreparedInput)?;
     let selected_profile = prepared.configuration().selected_profile();
     let resolved_joc_profile = resolve_selected_profile(
         &EncodingProfile::selected_with_rate_and_carriage_and_joc_reconstruction_layout(
@@ -1657,15 +1810,18 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
             EncodeRequestError::OutputStaging(OutputPublicationError::Binding(error))
         })?;
 
-    let assets = unpack_provider_supplements().map_err(EncodeRequestError::MeterPrepass)?;
-    let (meter_reference, measurement) = crate::loudness_cache::measure_for_encode(
-        &prepared,
-        &parsed,
-        run_identity.attempt,
-        assets.tree(),
-        progress,
-        cancelled,
-    )?;
+    let (meter_reference, measurement) = if let Some(fresh) = fresh_measurement {
+        fresh.bind_fresh(&prepared, run_identity.attempt)?
+    } else {
+        crate::loudness_cache::measure_for_encode(
+            &prepared,
+            &parsed,
+            run_identity.attempt,
+            assets.tree(),
+            progress,
+            cancelled,
+        )?
+    };
     let selected_lufs_word = measurement.receipt().selected_lufs_word();
     let selected_lufs = f32::from_bits(selected_lufs_word);
     let drc_root = cold_drc_owner_after_measurement(&prepared, measurement.receipt())
@@ -1776,6 +1932,10 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
     let flat7x_selected = resolved_joc_profile
         .joc_reconstruction_layout()
         .uses_seven_carriers();
+    #[cfg(not(target_arch = "wasm32"))]
+    if flat7x_selected {
+        staging.enable_pair_batching();
+    }
     let mut flat7x_d0_block2_placement_receipts = 0_u64;
     let mut flat7x_d0_block2_max_container_bytes = 0_u16;
     let mut flat7x_d0_block2_overflow_receipts = 0_u64;
@@ -1878,12 +2038,20 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
                     .commit_source_advance(callback_transaction_id, &prepared, advance)
                     .map_err(EncodeRequestError::SourcePipeline)?;
                 roots = next_roots;
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(length) = staging.flush_ready_batch(roots.output(), cancelled)
+                    .map_err(EncodeRequestError::SourcePipeline)? {
+                    roots.record_verified_batch(length).map_err(EncodeRequestError::SourcePipeline)?;
+                    if roots.published_aus() % 512 == 0 || roots.published_aus() == roots.expected_published() {
+                        eprintln!("Flat7x batch verified: published={}/{} bytes={length}", roots.published_aus(), roots.expected_published());
+                    }
+                }
                 match (
                     receipt.append.as_ref(),
                     receipt.flat7x_d0_block2_placement_receipt.as_ref(),
                 ) {
                     (Some(append), Some(placement))
-                        if append.durable && append.au_index == placement.au_index().value() =>
+                        if (append.durable || flat7x_selected) && append.au_index == placement.au_index().value() =>
                     {
                         let payload_sequence = placement.payload_sequence().label();
                         match flat7x_emdf_payload_sequence {
@@ -1961,7 +2129,7 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
                         receipt.phase_generation_after,
                     );
                 } else if let Some(append) = receipt.append.as_ref() {
-                    if append.au_index == 0 {
+                    if append.durable && append.au_index == 0 {
                         if let Some(d0) = receipt.flat7x_d0_frame_syntax {
                             eprintln!(
                                 "Flat7x D0 AU0 syntax receipt: audfrm={}..{} skipflde_bit={} skiple_bit={} skiple=1 skipl_bit={} skipl={} emdf={}..{} nauxbits={}..{} auxdatae_bit={} crcrsv_bit={} crc2={}..{}",
@@ -2009,9 +2177,9 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
                             },
                         );
                     }
-                    if append.au_index == 0
+                    if append.durable && (append.au_index == 0
                         || append.au_index % 512 == 0
-                        || append.au_index + 1 == roots.expected_published()
+                        || append.au_index + 1 == roots.expected_published())
                     {
                         eprintln!(
                             "AU append committed: g={} callback_tx={} source={} source_tx={} au={} frame_bytes={} crc_residual={} durable={} published={}/{} role_map_assumption={} phase_generation={}->{}",
@@ -2112,6 +2280,10 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         return Err(EncodeRequestError::SourcePipeline(
             "callback/source/AU clocks did not reach the selected EOF boundary".to_owned(),
         ));
+    }
+    if let Err(error) = parsed.verify_source_pass() {
+        staging.abandon_attempt();
+        return Err(EncodeRequestError::Riff(error));
     }
     let eof_transaction_id = CallbackTransactionId::new(&format!(
         "jocforge-eof-attempt-{}",

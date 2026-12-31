@@ -4,7 +4,8 @@
 
 use super::{
     JocGeometryRowState, ModelState, QmfWindowState, RawBytes, SpatialAudioJoinMetadata,
-    TemporalState, spatial_audio_receiver::SpatialAudioReceiverProposal, zero_raw_matrix,
+    TemporalState, receiver_mode1::CarrierAnalysisSpectra,
+    spatial_audio_receiver::SpatialAudioReceiverProposal, zero_raw_matrix,
 };
 use crate::{
     joc::oamd::reader_target::{HistoryProducerGeneration, ReaderInvocationIndex},
@@ -92,7 +93,15 @@ impl Mode0FittingError {
 pub(super) struct S09InputView<'a> {
     parent: &'a SpatialAudioJoinMetadata,
     phase: CallbackPhase,
-    lanes: &'a [&'a [f32]],
+    carriers: S09Carriers<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum S09Carriers<'a> {
+    /// The standalone fitting seam still validates and analyzes explicit inputs.
+    Raw(&'a [&'a [f32]]),
+    /// Same callback, same providers and same pre-filter lanes as the receiver.
+    Analyzed(&'a CarrierAnalysisSpectra),
 }
 
 #[derive(Clone, Copy)]
@@ -432,20 +441,18 @@ pub(super) fn stage_mode0_fitting_from_receiver(
     let expected_dispatch = expected_source
         .dispatch()
         .map_err(|_| Mode0FittingError::Lineage)?;
-    if receiver.callback_index != expected_parent.callback_index()
+    if receiver.programme_id != *expected_parent.programme_id()
+        || receiver.attempt != expected_parent.attempt()
+        || receiver.transaction_id != *expected_parent.transaction_id()
+        || receiver.spatial_before_generation != expected_parent.before_generation()
+        || receiver.spatial_before_digest != expected_parent.before_digest()
+        || receiver.callback_index != expected_parent.callback_index()
         || receiver.source_index != expected_source
         || receiver.dispatch != expected_dispatch
     {
         return Err(Mode0FittingError::Lineage);
     }
 
-    let s09_values: [Vec<f32>; 6] = std::array::from_fn(|lane| {
-        receiver.s09_input[lane]
-            .iter()
-            .map(|sample| sample.value())
-            .collect()
-    });
-    let s09_lanes: [&[f32]; 6] = std::array::from_fn(|lane| s09_values[lane].as_slice());
     let target_rows: [&[f32]; 15] =
         std::array::from_fn(|object| receiver.target_qmf_input[object].as_ref());
     let receiver_index = ReceiverCallbackCount::new(expected_source.value());
@@ -472,7 +479,7 @@ pub(super) fn stage_mode0_fitting_from_receiver(
             s09: S09InputView {
                 parent: expected_parent,
                 phase: receiver.phase,
-                lanes: &s09_lanes,
+                carriers: S09Carriers::Analyzed(&receiver.carrier_spectra),
             },
             targets: TargetInputView {
                 parent: expected_parent,
@@ -581,14 +588,14 @@ pub(super) fn stage_mode0_fitting(
         return Err(Mode0FittingError::StateShape);
     }
 
-    if input.s09.lanes.len() != 6
-        || input
-            .s09
-            .lanes
-            .iter()
-            .any(|lane| lane.len() != SLOT_COUNT * SLOT_SAMPLES)
-    {
-        return Err(Mode0FittingError::InputShape);
+    if let S09Carriers::Raw(lanes) = input.s09.carriers {
+        if lanes.len() != 6
+            || lanes
+                .iter()
+                .any(|lane| lane.len() != SLOT_COUNT * SLOT_SAMPLES)
+        {
+            return Err(Mode0FittingError::InputShape);
+        }
     }
     if input.targets.rows.len() != TARGET_COUNT
         || input
@@ -599,11 +606,7 @@ pub(super) fn stage_mode0_fitting(
     {
         return Err(Mode0FittingError::TargetTemporalShape);
     }
-    if input
-        .s09
-        .lanes
-        .iter()
-        .any(|lane| lane.iter().any(|sample| !sample.is_finite()))
+    if matches!(input.s09.carriers, S09Carriers::Raw(lanes) if lanes.iter().any(|lane| lane.iter().any(|sample| !sample.is_finite())))
         || input
             .targets
             .rows
@@ -622,28 +625,31 @@ pub(super) fn stage_mode0_fitting(
         functional,
         fft,
     )?;
-    let (carrier_raw_analysis, receiver_analysis_after_join) = analyze_carriers(
-        input.s09.lanes,
-        input.receiver_analysis_before,
-        functional,
-        fft,
-    )?;
-    if !equal_history_rows(
-        &receiver_analysis_after_join,
-        input.receiver_analysis_after.histories,
-    ) {
-        return Err(Mode0FittingError::Lineage);
-    }
+    let (carrier_raw_analysis, receiver_analysis_after_join) = match input.s09.carriers {
+        S09Carriers::Analyzed(spectra) => {
+            let mut words = Vec::with_capacity(5 * SLOT_COUNT * SPECTRUM_WORDS);
+            for lane in spectra {
+                for slot in lane.iter() {
+                    words.extend_from_slice(slot);
+                }
+            }
+            (words, input.receiver_analysis_after.histories.clone())
+        }
+        S09Carriers::Raw(lanes) => {
+            let (words, histories) =
+                analyze_carriers(lanes, input.receiver_analysis_before, functional, fft)?;
+            if !equal_history_rows(&histories, input.receiver_analysis_after.histories) {
+                return Err(Mode0FittingError::Lineage);
+            }
+            (words, histories)
+        }
+    };
 
     let Mode0CarrierFit {
         current24: carrier_mode0_current24,
         delay_after,
         fir_after,
-    } = fit_mode0_carriers(
-        &carrier_raw_analysis,
-        &input.fitting_before.fitting_delay,
-        &input.fitting_before.fitting_fir,
-    );
+    } = fit_mode0_carriers(&carrier_raw_analysis, &input.fitting_before.fitting_delay);
     let target_windows48 = concatenate_windows(
         &input.fitting_before.previous_targets,
         &target_raw_analysis,
@@ -658,11 +664,11 @@ pub(super) fn stage_mode0_fitting(
     let after_state = make_after_state(
         input.fitting_before,
         input.targets.rows,
-        &target_history_after,
+        target_history_after,
         &target_raw_analysis,
         &carrier_mode0_current24,
-        &delay_after,
-        &fir_after,
+        delay_after,
+        fir_after,
     );
     Ok(Mode0FittingProposal {
         receiver_index,
@@ -1003,27 +1009,18 @@ fn equal_history_rows(
         .all(|(a, b)| a.bytes.as_ref() == b.bytes.as_ref())
 }
 
-fn words_from_bytes(bytes: &[u8]) -> Vec<u32> {
-    bytes
-        .chunks_exact(4)
-        .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
-        .collect()
+fn append_words(output: &mut Vec<u32>, bytes: &[u8]) {
+    output.extend(
+        bytes
+            .chunks_exact(4)
+            .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]])),
+    );
 }
 
 fn copy_raw(raw: &RawBytes) -> RawBytes {
     RawBytes {
         bytes: raw.bytes.clone(),
     }
-}
-
-fn copy_raw_matrix<const OUTER: usize, const INNER: usize>(
-    source: &[[RawBytes; INNER]; OUTER],
-) -> [[RawBytes; INNER]; OUTER] {
-    std::array::from_fn(|outer| std::array::from_fn(|inner| copy_raw(&source[outer][inner])))
-}
-
-fn copy_raw_tuple<const COUNT: usize>(source: &[RawBytes; COUNT]) -> [RawBytes; COUNT] {
-    std::array::from_fn(|index| copy_raw(&source[index]))
 }
 
 fn copy_raw_boxed(source: &[RawBytes]) -> Box<[RawBytes]> {
@@ -1042,7 +1039,7 @@ fn concatenate_windows(
     let mut output = Vec::with_capacity(rows * WINDOW_SAMPLES * SPECTRUM_WORDS);
     for (row, previous_row) in previous.iter().take(rows).enumerate() {
         for slot in previous_row.iter().take(SLOT_COUNT) {
-            output.extend(words_from_bytes(&slot.bytes));
+            append_words(&mut output, &slot.bytes);
         }
         let start = row * SLOT_COUNT * SPECTRUM_WORDS;
         output.extend_from_slice(&current_words[start..start + SLOT_COUNT * SPECTRUM_WORDS]);
@@ -1077,41 +1074,33 @@ struct Mode0CarrierFit {
 fn fit_mode0_carriers(
     raw_analysis: &[u32],
     delay_before: &[[RawBytes; DELAY_SLOTS]; 5],
-    fir_before: &[RawBytes; 5],
 ) -> Mode0CarrierFit {
     let raw_lane_words = SLOT_COUNT * SPECTRUM_WORDS;
     let mut current24 = Vec::with_capacity(5 * SLOT_COUNT * SPECTRUM_WORDS);
-    let mut delay_after = zero_raw_matrix::<5, DELAY_SLOTS>(SPECTRUM_WORDS * 4);
-    let mut fir_after = std::array::from_fn(|_| RawBytes::zeroed(FIR_WORDS * 4));
-    for lane in 0..5 {
-        let mut previous_delay = Vec::with_capacity(DELAY_SLOTS * SPECTRUM_WORDS);
-        for slot in &delay_before[lane] {
-            previous_delay.extend(words_from_bytes(&slot.bytes));
-        }
+    let delay_after = std::array::from_fn(|lane| {
         let start = lane * raw_lane_words;
         let lane_raw = &raw_analysis[start..start + raw_lane_words];
-        current24.extend_from_slice(&previous_delay);
-        current24.extend_from_slice(&lane_raw[..(SLOT_COUNT - DELAY_SLOTS) * SPECTRUM_WORDS]);
-
-        let after_start = (SLOT_COUNT - DELAY_SLOTS) * SPECTRUM_WORDS;
-        delay_after[lane] = raw_slots_from_words::<DELAY_SLOTS>(&lane_raw[after_start..]);
-
-        let mut fir_sequence = Vec::with_capacity((FIR_COMPLEX_VALUES + SLOT_COUNT) * 2);
-        fir_sequence.extend(words_from_bytes(&fir_before[lane].bytes));
-        for slot in 0..SLOT_COUNT {
+        for slot in &delay_before[lane] {
+            append_words(&mut current24, &slot.bytes);
+        }
+        let split = (SLOT_COUNT - DELAY_SLOTS) * SPECTRUM_WORDS;
+        current24.extend_from_slice(&lane_raw[..split]);
+        raw_slots_from_words::<DELAY_SLOTS>(&lane_raw[split..])
+    });
+    // A complete callback replaces all 20 FIR values with the tail of its 24 slots.
+    let fir_after = std::array::from_fn(|lane| {
+        let start = lane * raw_lane_words;
+        let mut bytes = Vec::with_capacity(FIR_WORDS * 4);
+        for slot in SLOT_COUNT - FIR_COMPLEX_VALUES..SLOT_COUNT {
             let band0 = start + slot * SPECTRUM_WORDS;
-            fir_sequence.extend_from_slice(&lane_raw[band0 - start..band0 - start + 2]);
+            for word in &raw_analysis[band0..band0 + 2] {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
         }
-        let mut fir_bytes = vec![0_u8; FIR_WORDS * 4].into_boxed_slice();
-        for (word_index, word) in fir_sequence[fir_sequence.len() - FIR_WORDS..]
-            .iter()
-            .copied()
-            .enumerate()
-        {
-            store_word(&mut fir_bytes, word_index, word);
+        RawBytes {
+            bytes: bytes.into_boxed_slice(),
         }
-        fir_after[lane] = RawBytes { bytes: fir_bytes };
-    }
+    });
     Mode0CarrierFit {
         current24,
         delay_after,
@@ -1122,11 +1111,11 @@ fn fit_mode0_carriers(
 fn make_after_state(
     before: &QmfWindowState,
     target_input_rows: &[&[f32]],
-    target_history_after: &[[RawBytes; ANALYSIS_HISTORY_ROWS]],
+    target_history: Vec<[RawBytes; ANALYSIS_HISTORY_ROWS]>,
     target_current: &[u32],
     carrier_current: &[u32],
-    delay_after: &[[RawBytes; DELAY_SLOTS]; 5],
-    fir_after: &[RawBytes; 5],
+    fitting_delay: Mode0FittingDelayAfter,
+    fitting_fir: Mode0FittingFirAfter,
 ) -> QmfWindowState {
     let mut temporal = TemporalState {
         span: before.target_temporal.span,
@@ -1145,9 +1134,9 @@ fn make_after_state(
             store_word(buffer, destination, sample.to_bits());
         }
     }
-    let target_history = std::array::from_fn(|row| {
-        std::array::from_fn(|history_row| copy_raw(&target_history_after[row][history_row]))
-    });
+    let target_history = target_history
+        .try_into()
+        .expect("one history per target row");
     let previous_targets = std::array::from_fn(|row| {
         let start = row * SLOT_COUNT * SPECTRUM_WORDS;
         raw_slots_from_words::<SLOT_COUNT>(
@@ -1165,8 +1154,8 @@ fn make_after_state(
         target_history,
         previous_targets,
         previous_carriers,
-        fitting_delay: copy_raw_matrix(delay_after),
-        fitting_fir: copy_raw_tuple(fir_after),
+        fitting_delay,
+        fitting_fir,
     }
 }
 

@@ -455,15 +455,17 @@ struct BapCostCurve {
 
 impl BapCostCurve {
     fn prepare(rows: &[PreparedBapRow], parameters: &BapParameters) -> Option<Self> {
+        Self::prepare_rows(rows.iter(), FULLBAND_CHANNEL_COUNT + 1, parameters)
+    }
+
+    fn prepare_rows<'a>(
+        mut rows: impl Iterator<Item = &'a PreparedBapRow>,
+        channels: usize,
+        parameters: &BapParameters,
+    ) -> Option<Self> {
         // The 13-bit wrap is possible outside the fast domain. Never extrapolate
         // the simplified address formula to other floors or wrapped masks.
-        if rows.iter().any(|row| {
-            row.floor != -2048
-                || row
-                    .band_mask
-                    .iter()
-                    .any(|&mask| mask + 956 - i32::from(row.floor) >= 8192)
-        }) || parameters.bap_pointer[0] != 0
+        if parameters.bap_pointer[0] != 0
             || parameters.bap_pointer[63] != 15
             || parameters
                 .bap_pointer
@@ -479,11 +481,17 @@ impl BapCostCurve {
                 .expect("64-entry BAP pointer table")
         });
         let mut prefix_counts = std::array::from_fn(|_| vec![0_u16; INTERCEPT_COUNT + 1]);
-        for (block_rows, prefix) in rows
-            .chunks_exact(FULLBAND_CHANNEL_COUNT + 1)
-            .zip(&mut prefix_counts)
-        {
-            for row in block_rows {
+        for prefix in &mut prefix_counts {
+            for _ in 0..channels {
+                let row = rows.next()?;
+                if row.floor != -2048
+                    || row
+                        .band_mask
+                        .iter()
+                        .any(|&mask| mask + 956 - i32::from(row.floor) >= 8192)
+                {
+                    return None;
+                }
                 for (&mask, band) in row.band_mask.iter().zip(&parameters.bands) {
                     let mask_bias = ((mask - i32::from(row.floor) + 960) >> 2) - 7;
                     let start = usize::from(band.start);
@@ -505,16 +513,23 @@ impl BapCostCurve {
                 prefix[i] += prefix[i - 1];
             }
         }
+        if rows.next().is_some() {
+            return None;
+        }
         Some(Self {
             prefix_counts,
             thresholds,
         })
     }
 
-    fn costs(&self, candidate: u16) -> [i16; 6] {
+    fn counts(&self, candidate: u16) -> [[u16; 16]; 6] {
         std::array::from_fn(|block| {
             let prefix = &self.prefix_counts[block];
             let mut counts = [0; 16];
+            if candidate == 0 {
+                counts[0] = prefix[INTERCEPT_COUNT];
+                return counts;
+            }
             let mut previous = 0;
             for (bap, &threshold) in self.thresholds.iter().enumerate() {
                 let index = usize::try_from(threshold - i32::from(candidate) - MIN_INTERCEPT)
@@ -524,8 +539,13 @@ impl BapCostCurve {
                 previous = below;
             }
             counts[15] = prefix[INTERCEPT_COUNT] - previous;
-            super::converter_search::mantissa_cost_from_counts(counts)
+            counts
         })
+    }
+
+    fn costs(&self, candidate: u16) -> [i16; 6] {
+        self.counts(candidate)
+            .map(super::converter_search::mantissa_cost_from_counts)
     }
 }
 

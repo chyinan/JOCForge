@@ -22,6 +22,7 @@ const SIGNED_INT32_SCALE: f32 = 1.0 / 2_147_483_648.0;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RiffPcm24Error {
     InvalidInput,
+    SourceDigestMismatch,
     BedMixExceedsPcm24Range,
     UnsupportedBw64Container,
     UnsupportedFormatTag(u16),
@@ -38,6 +39,7 @@ impl RiffPcm24Error {
             Self::UnsupportedSampleRate(_) => "UNSUPPORTED_SAMPLE_RATE",
             Self::UnsupportedPcmBits(_) => "UNSUPPORTED_PCM_WIDTH",
             Self::InvalidPcmFrameLayout => "INVALID_PCM_FRAME_LAYOUT",
+            Self::SourceDigestMismatch => "SOURCE_SHA256_MISMATCH",
             Self::InvalidInput => "INVALID_INPUT",
             Self::BedMixExceedsPcm24Range => "BED_MIX_EXCEEDS_PCM24_RANGE",
         }
@@ -178,6 +180,11 @@ pub trait RiffDataReader: Send {
     /// Whether the resource contains zero bytes.
     fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Finish a deferred verification before accepting any results from this pass.
+    fn verify_pass(&mut self) -> Result<(), RiffPcm24Error> {
+        Ok(())
     }
 
     /// SHA-256 of the whole resource, in file order.
@@ -331,7 +338,7 @@ pub struct ParsedRiffPcm24<'a> {
     has_adm_chunks: bool,
 }
 
-impl ParsedRiffPcm24<'_> {
+impl<'a> ParsedRiffPcm24<'a> {
     pub const fn sample_rate_hz(&self) -> u32 {
         self.sample_rate_hz
     }
@@ -417,7 +424,27 @@ impl ParsedRiffPcm24<'_> {
         self.data_payload.len()
     }
 
-    /// Returns the SHA-256 identity of the complete immutable RIFF byte slice.
+    /// After completing a private measurement, parse again through the same
+    /// handle to bind the completed digest and recheck the header and ADM.
+    pub fn reparse_streamed(&self) -> Result<ParsedRiffPcm24<'a>, RiffPcm24Error> {
+        let RiffDataWindow::Streamed { reader, .. } = &self.data_payload else {
+            return Err(RiffPcm24Error::InvalidInput);
+        };
+        parse_selected_riff_pcm24_streamed(reader, None)
+    }
+
+    /// Check the actual bytes before caching a measurement or publishing output.
+    pub fn verify_source_pass(&self) -> Result<(), RiffPcm24Error> {
+        if let RiffDataWindow::Streamed { reader, .. } = &self.data_payload {
+            reader
+                .lock()
+                .map_err(|_| RiffPcm24Error::InvalidInput)?
+                .verify_pass()?;
+        }
+        Ok(())
+    }
+
+    /// Returns the SHA-256 identity used for admission.
     pub const fn source_sha256(&self) -> [u8; 32] {
         self.source_sha256
     }
@@ -1002,6 +1029,9 @@ pub fn streamed_window<'a>(
 pub struct FileRiffDataReader {
     file: std::fs::File,
     len: u64,
+    expected: Option<[u8; 32]>,
+    measuring: bool,
+    digest: Option<(sha2::Sha256, u64)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1010,22 +1040,119 @@ impl FileRiffDataReader {
     pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
         let file = std::fs::File::open(path)?;
         let len = file.metadata()?.len();
-        Ok(Self { file, len })
+        Ok(Self {
+            file,
+            len,
+            expected: None,
+            measuring: false,
+            digest: None,
+        })
+    }
+
+    /// Scope a private measurement to a single attempt. The provisional key is
+    /// never used for a cache entry or an output plan. The first completed pass
+    /// replaces it with the actual file digest for all subsequent reads.
+    pub fn for_initial_measurement(mut self, attempt: &[u8]) -> Self {
+        use sha2::Digest;
+        let mut key = sha2::Sha256::new();
+        key.update(b"JOCForge private meter scan v1");
+        key.update(attempt);
+        self.expected = Some(key.finalize().into());
+        self.measuring = true;
+        self
+    }
+
+    /// Use a caller-supplied identity for admission only. Each complete PCM pass
+    /// must verify the resource before its results can be accepted.
+    pub fn with_expected_sha256(mut self, expected: [u8; 32]) -> Self {
+        self.expected = Some(expected);
+        self
+    }
+
+    fn read_bytes(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, RiffPcm24Error> {
+        use std::io::{Read, Seek, SeekFrom};
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .map_err(|_| RiffPcm24Error::InvalidInput)?;
+        let mut bytes = vec![0; len];
+        self.file
+            .read_exact(&mut bytes)
+            .map_err(|_| RiffPcm24Error::InvalidInput)?;
+        Ok(bytes)
+    }
+
+    // Include headers, skipped samples, padding and trailing chunks in file order.
+    fn hash_until(&mut self, end: u64) -> Result<(), RiffPcm24Error> {
+        use sha2::Digest;
+        let Some((mut hash, mut cursor)) = self.digest.take() else {
+            return Ok(());
+        };
+        if end < cursor || end > self.len {
+            return Err(RiffPcm24Error::InvalidInput);
+        }
+        while cursor < end {
+            let count = (end - cursor).min(SHA256_CHUNK_BYTES as u64) as usize;
+            hash.update(self.read_bytes(cursor, count)?);
+            cursor += count as u64;
+        }
+        self.digest = Some((hash, cursor));
+        Ok(())
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl RiffDataReader for FileRiffDataReader {
     fn read_at(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, RiffPcm24Error> {
-        use std::io::{Read, Seek, SeekFrom};
-        self.file
-            .seek(SeekFrom::Start(offset))
-            .map_err(|_| RiffPcm24Error::InvalidInput)?;
-        let mut bytes = vec![0_u8; len];
-        self.file
-            .read_exact(&mut bytes)
-            .map_err(|_| RiffPcm24Error::InvalidInput)?;
+        use sha2::Digest;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        self.hash_until(offset)?;
+        let bytes = self.read_bytes(offset, len)?;
+        if let Some((hash, cursor)) = &mut self.digest {
+            *cursor = offset
+                .checked_add(len as u64)
+                .filter(|&end| end <= self.len)
+                .ok_or(RiffPcm24Error::InvalidInput)?;
+            hash.update(&bytes);
+        }
         Ok(bytes)
+    }
+
+    fn sha256(&mut self) -> Result<[u8; 32], RiffPcm24Error> {
+        use sha2::Digest;
+        if let Some(expected) = self.expected {
+            self.digest = Some((sha2::Sha256::new(), 0));
+            return Ok(expected);
+        }
+        self.digest = Some((sha2::Sha256::new(), 0));
+        self.hash_until(self.len)?;
+        let (hash, _) = self.digest.take().ok_or(RiffPcm24Error::InvalidInput)?;
+        Ok(hash.finalize().into())
+    }
+
+    fn verify_pass(&mut self) -> Result<(), RiffPcm24Error> {
+        use sha2::Digest;
+        let Some(expected) = self.expected else {
+            return Ok(());
+        };
+        self.hash_until(self.len)?;
+        let (hash, _) = self.digest.take().ok_or(RiffPcm24Error::InvalidInput)?;
+        let actual: [u8; 32] = hash.finalize().into();
+        if (!self.measuring && actual != expected)
+            || self
+                .file
+                .metadata()
+                .map_err(|_| RiffPcm24Error::InvalidInput)?
+                .len()
+                != self.len
+        {
+            return Err(RiffPcm24Error::SourceDigestMismatch);
+        }
+        self.measuring = false;
+        self.expected = Some(actual);
+        self.digest = None;
+        Ok(())
     }
 
     fn len(&self) -> u64 {
@@ -1343,6 +1470,58 @@ mod streamed_window_tests {
         fn len(&self) -> u64 {
             0
         }
+    }
+
+    #[test]
+    fn first_measurement_derives_digest_without_preflight() {
+        let riff = synthetic_riff(2048);
+        let resident = parse_selected_riff_pcm24(&riff, Some(*b"bext")).unwrap();
+        let path = std::env::temp_dir().join(format!("riff-first-pass-{}.wav", std::process::id()));
+        std::fs::write(&path, &riff).unwrap();
+        let reader = std::sync::Mutex::new(Box::new(
+            FileRiffDataReader::open(&path)
+                .unwrap()
+                .for_initial_measurement(b"test"),
+        ) as Box<dyn RiffDataReader>);
+        let parsed = parse_selected_riff_pcm24_streamed(&reader, Some(*b"bext")).unwrap();
+        assert_ne!(parsed.source_sha256(), resident.source_sha256());
+        assert_eq!(digest_blocks(&parsed), digest_blocks(&resident));
+        parsed.verify_source_pass().unwrap();
+        let verified = parse_selected_riff_pcm24_streamed(&reader, Some(*b"bext")).unwrap();
+        assert_eq!(verified.source_sha256(), resident.source_sha256());
+        assert_eq!(digest_blocks(&verified), digest_blocks(&resident));
+        verified.verify_source_pass().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn deferred_digest_covers_skipped_bytes_and_checks_each_pass() {
+        let riff = synthetic_riff(2048);
+        let resident = parse_selected_riff_pcm24(&riff, Some(*b"bext")).unwrap();
+        let path = std::env::temp_dir().join(format!("riff-verify-{}.wav", std::process::id()));
+        std::fs::write(&path, &riff).unwrap();
+        let reader = std::sync::Mutex::new(Box::new(
+            FileRiffDataReader::open(&path)
+                .unwrap()
+                .with_expected_sha256(resident.source_sha256()),
+        ) as Box<dyn RiffDataReader>);
+        let parsed = parse_selected_riff_pcm24_streamed(&reader, Some(*b"bext")).unwrap();
+        parsed
+            .read_pcm24_chunk(AdmSampleIndex::new(1), 100)
+            .unwrap();
+        parsed.verify_source_pass().unwrap();
+        let parsed = parse_selected_riff_pcm24_streamed(&reader, Some(*b"bext")).unwrap();
+        let mut modified = riff.clone();
+        modified[resident.data_offset() as usize] ^= 1;
+        std::fs::write(&path, modified).unwrap();
+        parsed
+            .read_pcm24_chunk(AdmSampleIndex::new(0), 100)
+            .unwrap();
+        assert_eq!(
+            parsed.verify_source_pass(),
+            Err(RiffPcm24Error::SourceDigestMismatch)
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
