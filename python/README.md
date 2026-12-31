@@ -1,5 +1,13 @@
 # JOCForge for Python
 
+For a version available on [PyPI](https://pypi.org/project/jocforge/), install with:
+
+```sh
+python -m pip install jocforge
+```
+
+You can also install a downloaded platform wheel with `python -m pip install <wheel.whl>`.
+
 Build from a complete JOCForge checkout on a native host with Rust and Python:
 `python -m pip wheel ./python --no-deps -w dist`. Install the resulting wheel into a new
 environment. Wheels include the matching native encoder and command-line binary; installation

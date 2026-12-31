@@ -8,6 +8,8 @@ cargo install jocforge --locked
 
 [从 crates.io 安装](crates-io.md) 还写了 `cargo add jocforge`，以及已经发布的五个 crate。
 
+Python 用户可通过 [Python 接口](python-api.md) 直接调用编码器。
+
 也可以从本仓库构建：
 
 ```sh

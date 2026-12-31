@@ -55,6 +55,7 @@ plugins:
             Home: 首页
             Quick start: 快速开始
             Install from crates.io: 从 crates.io 安装
+            Python API: Python 接口
             Encoding: 编码指南
             Layouts and objects: 布局与对象
             Substreams and signalling: 子流与信令
@@ -67,6 +68,9 @@ markdown_extensions:
   - attr_list
   - footnotes
   - md_in_html
+  - pymdownx.snippets:
+      base_path: ['.']
+      check_paths: true
   - tables
   - toc:
       permalink: true
@@ -86,6 +90,7 @@ nav:
   - Home: index.md
   - Quick start: quick-start.md
   - Install from crates.io: crates-io.md
+  - Python API: python-api.md
   - Encoding:
       - Layouts and objects: layouts.md
       - Substreams and signalling: substreams.md
