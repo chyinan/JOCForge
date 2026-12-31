@@ -5,6 +5,8 @@ import re
 import sys
 from zipfile import ZipFile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from macos_wheel_tag import macos_archive_tag
 
 
 def manylinux_compatible(platform):
@@ -59,6 +61,8 @@ def main(directory, tag):
             missing = {p for p in required if "jocforge/_vendor/"+p not in archive.namelist()}
             if missing:
                 raise ValueError(f"wheel missing files: {missing}")
+            if kind.startswith("mac-") and {macos_archive_tag(archive)} != platform_tags:
+                raise ValueError(f"macOS wheel platform does not match bundled binaries: {entry.name}")
         print(entry.name)
     if expected:
         raise ValueError(f"unbuilt wheel platforms: {expected}")

@@ -151,7 +151,9 @@ failure. Advanced installed tests also compare raw JOC object budgets, Flat7x/Su
 
 The normal GitHub Release and crates.io publish jobs remain independent. The
 `Python wheels` workflow builds and install-tests Linux (manylinux_2_28 x86-64),
-Windows x86-64, and macOS ARM64 and Intel. The Python support floor is 3.10; CI's
+Windows x86-64, and macOS ARM64 and Intel. On macOS, each wheel has one native
+architecture and the stricter deployment floor of both bundled Mach-O binaries,
+not the Python interpreter's universal2 tag. The Python support floor is 3.10; CI's
 native smoke interpreter is currently 3.12. Linux is repaired and audited in the
 official manylinux container. Native runtime dependencies not present on every
 target must be resolved before enabling publication.
