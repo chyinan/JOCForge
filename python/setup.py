@@ -4,12 +4,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from setuptools import Distribution, setup
 from setuptools.command.bdist_wheel import bdist_wheel
 from setuptools.command.build_py import build_py
 from setuptools.command.sdist import sdist
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from macos_wheel_tag import macos_wheel_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 if not (ROOT / "Cargo.lock").is_file():
@@ -68,6 +72,13 @@ class NativeDistribution(Distribution):
 
 class NativeWheel(bdist_wheel):
     def get_tag(self):
+        if sys.platform == "darwin":
+            # Python itself may be universal2 while Cargo built a single native slice.
+            # The installed staging directory, not sysconfig, determines this wheel tag.
+            dest = Path(self.bdist_dir) / "jocforge" / "_vendor"
+            with (dest / "libjocforge_capi.dylib").open("rb") as dylib, \
+                    (dest / "jocforge").open("rb") as executable:
+                return "py3", "none", macos_wheel_tag(dylib, executable)
         return "py3", "none", super().get_tag()[2]
 
 
