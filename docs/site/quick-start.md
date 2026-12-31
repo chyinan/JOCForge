@@ -8,6 +8,8 @@ cargo install jocforge --locked
 
 [Install from crates.io](crates-io.md) also covers `cargo add jocforge` and the five published crates.
 
+Python users can use the [Python API](python-api.md) instead of the CLI.
+
 Or build this repository:
 
 ```sh

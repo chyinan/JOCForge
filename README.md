@@ -142,5 +142,5 @@ Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the wor
 
 [Apache License 2.0](LICENSE) · [Security policy](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-A source-checkout [Python wheel candidate](python/README.md) exposes 48 kHz NumPy PCM
+The [Python interface](python/README.md) exposes 48 kHz NumPy PCM
 streaming (including AU timing) and full ADM BWF / PCM file encoding, including advanced output options and XML jobs.
