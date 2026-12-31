@@ -141,3 +141,7 @@ Native 5.1 JOC is the most validated path. The reduced 8/12-object modes remain 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
 
 [Apache License 2.0](LICENSE) · [Security policy](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+A source-checkout [Python wheel candidate](python/README.md) exposes 48 kHz NumPy PCM
+streaming (including AU timing) and full ADM BWF / PCM file encoding, including advanced output options and XML jobs. Its [maintainer setup](python/README.md#official-release-configuration-maintainers)
+explains the optional tag-triggered PyPI release gate.
