@@ -567,24 +567,18 @@ pub fn encode_job_xml_with_signalling(
     preflight_only: bool,
     signalling: EmdfCarriageProfile,
 ) -> Result<(), EncodeRequestError> {
-    encode_xml_request(
-        job_xml_path,
-        layout,
-        preflight_only,
-        signalling,
-        false,
-        None,
-    )
+    encode_xml_request(job_xml_path, layout, preflight_only, signalling, None)
 }
+
 fn encode_xml_request(
     job_xml_path: &Path,
     layout: JocReconstructionLayout,
     preflight_only: bool,
     signalling: EmdfCarriageProfile,
-    ac3_core: bool,
-    cmaf_rate: Option<u32>,
+    topology: Option<&SubstreamPlan>,
 ) -> Result<(), EncodeRequestError> {
     validate_signalling(layout, signalling)?;
+    let cmaf_rate = topology.and_then(SubstreamPlan::cmaf_rate);
     let request = resolve_job_xml_request(job_xml_path, cmaf_rate.is_some())?;
     if !preflight_only {
         return run_worker(
@@ -603,7 +597,7 @@ fn encode_xml_request(
             .name("jocforge-job-xml-preflight".to_owned())
             .stack_size(ENCODE_REQUEST_STACK_BYTES)
             .spawn_scoped(scope, move || {
-                run_job_xml_preflight(&request, layout, ac3_core, cmaf_rate)
+                run_job_xml_preflight(&request, layout, topology)
             })
             .map_err(|_| EncodeRequestError::WorkerUnavailable)?;
         worker
@@ -654,11 +648,21 @@ fn resolve_job_xml_request(
     })
 }
 
+// A six-block access unit spans 32 ms at 48 kHz, or four bytes per kbps.
+fn flat7x_pair_budget(topology: Option<&SubstreamPlan>, fallback: (usize, u32)) -> (usize, u32) {
+    match topology.and_then(SubstreamPlan::flat7x_rates) {
+        Some([core, surround]) => {
+            let total = core + surround;
+            ((total * 4) as usize, total)
+        }
+        None => fallback,
+    }
+}
+
 fn run_job_xml_preflight(
     request: &ResolvedJobXmlRequest,
     layout: JocReconstructionLayout,
-    ac3_core: bool,
-    cmaf_rate: Option<u32>,
+    topology: Option<&SubstreamPlan>,
 ) -> Result<(), EncodeRequestError> {
     if request.output_path.exists() {
         return Err(EncodeRequestError::OutputAlreadyExists);
@@ -732,14 +736,15 @@ fn run_job_xml_preflight(
             )
         }
     };
-    let (frame_bytes, total_kbps) = if let Some(rate) = cmaf_rate {
+    let (frame_bytes, total_kbps) = if let Some(rate) = topology.and_then(SubstreamPlan::cmaf_rate)
+    {
         validate_cmaf_source(codec_rate, EmdfCarriageProfile::EtsiEmdf)?;
         ((rate * 4) as usize, rate)
-    } else if ac3_core {
+    } else if topology.and_then(SubstreamPlan::ac3_core_lfe).is_some() {
         validate_ac3_core_rate(codec_rate)?;
         (5120, 1280)
     } else {
-        (frame_bytes, total_kbps)
+        flat7x_pair_budget(topology, (frame_bytes, total_kbps))
     };
     println!(
         "preflight_only=true\njob_xml_path={}\njob_xml_sha256={}\nconfig_sha256={}\ninput_kind={}\ninput_path={}\ninput_file_sha256={}\ninput_file_bytes={}\nsample_rate_hz={}\nchannels={}\npcm_bits={}\nsamples_per_channel={}\nrender_samples_per_channel={}\ndata_rate_kbps={}\naggregate_rate_kbps={}\nframe_bytes={}\noutput_path={}\noutput_exists=false\noutput_created=false\nmeter_started=false\nsource_callbacks_started=false",
@@ -1245,14 +1250,7 @@ pub fn encode_xml_substream_layout(
         return Err(EncodeRequestError::UnsupportedJocLayout);
     }
     if preflight {
-        return encode_xml_request(
-            path,
-            layout,
-            true,
-            signalling,
-            topology.ac3_core_lfe().is_some(),
-            topology.cmaf_rate(),
-        );
+        return encode_xml_request(path, layout, true, signalling, Some(&topology));
     }
     let request = resolve_job_xml_request(path, topology.cmaf_rate().is_some())?;
     run_encode_worker(EncodeWorkerRequest {
@@ -1690,10 +1688,7 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         )
     };
     let (frame_bytes, aggregate_rate_kbps) =
-        match topology.as_ref().and_then(SubstreamPlan::flat7x_rates) {
-            Some([core, surround]) => (((core + surround) * 4) as usize, core + surround),
-            None => (frame_bytes, aggregate_rate_kbps),
-        };
+        flat7x_pair_budget(topology.as_ref(), (frame_bytes, aggregate_rate_kbps));
     let ac3_core = topology
         .as_ref()
         .is_some_and(|plan| plan.ac3_core_lfe().is_some());
