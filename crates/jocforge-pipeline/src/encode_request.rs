@@ -659,6 +659,21 @@ fn flat7x_pair_budget(topology: Option<&SubstreamPlan>, fallback: (usize, u32)) 
     }
 }
 
+type StreamReader = std::sync::Mutex<Box<dyn jocforge_io::pcm::riff_pcm24::RiffDataReader>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_native_input(
+    path: &Path,
+) -> Result<jocforge_io::pcm::riff_pcm24::FileRiffDataReader, EncodeRequestError> {
+    jocforge_io::pcm::riff_pcm24::FileRiffDataReader::open(path)
+        .map_err(|error| EncodeRequestError::InputFile(RiffPcm24FileReadError::from_io(error)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stream_reader(file: jocforge_io::pcm::riff_pcm24::FileRiffDataReader) -> StreamReader {
+    std::sync::Mutex::new(Box::new(file))
+}
+
 fn run_job_xml_preflight(
     request: &ResolvedJobXmlRequest,
     layout: JocReconstructionLayout,
@@ -667,8 +682,21 @@ fn run_job_xml_preflight(
     if request.output_path.exists() {
         return Err(EncodeRequestError::OutputAlreadyExists);
     }
-    let resource = read_resource(&request.input_path).map_err(EncodeRequestError::InputFile)?;
-    let parsed = parse_selected_riff_pcm24(&resource, None).map_err(EncodeRequestError::Riff)?;
+    let resource;
+    #[cfg(not(target_arch = "wasm32"))]
+    let reader = topology
+        .and_then(SubstreamPlan::flat7x_rates)
+        .map(|_| open_native_input(&request.input_path).map(stream_reader))
+        .transpose()?;
+    #[cfg(target_arch = "wasm32")]
+    let reader: Option<StreamReader> = None;
+    let parsed = if let Some(reader) = &reader {
+        parse_selected_riff_pcm24_streamed(reader, None)
+    } else {
+        resource = read_resource(&request.input_path).map_err(EncodeRequestError::InputFile)?;
+        parse_selected_riff_pcm24(&resource, None)
+    }
+    .map_err(EncodeRequestError::Riff)?;
     let adm = parsed
         .selected_adm_payloads()
         .map_err(EncodeRequestError::Riff)?;
@@ -1558,12 +1586,10 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         selected_full_file_job_xml(&input_reference, &output_reference, rate_kbps).into_bytes()
     };
     let run_identity = fresh_run_identity()?;
-    // A native, non-composed run streams the resource from disk: the walk reads headers and
-    // metadata, and the PCM payload is served block by block from the same handle, so the whole ADM
-    // is never resident. The composed path still reads it whole: it currently hangs for an
-    // unresolved, pre-existing reason documented in docs/memory/agents/implementation-agent.md.
+    // Explicit Flat7x pairs use the same block reader as standalone native
+    // encodes. Other compositions still require their resident input path.
     let resident_resource: std::sync::Arc<[u8]>;
-    let streamed_reader: std::sync::Mutex<Box<dyn jocforge_io::pcm::riff_pcm24::RiffDataReader>>;
+    let streamed_reader: StreamReader;
     let parsed = match resource {
         Some(bytes) => {
             resident_resource = bytes;
@@ -1571,17 +1597,19 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         }
         // The reader is native-only; the browser hands over resident bytes instead.
         #[cfg(not(target_arch = "wasm32"))]
-        None if topology.is_none() => {
-            let mut file = jocforge_io::pcm::riff_pcm24::FileRiffDataReader::open(&input_path)
-                .map_err(|error| {
-                    EncodeRequestError::InputFile(RiffPcm24FileReadError::from_io(error))
-                })?;
+        None if topology.is_none()
+            || topology
+                .as_ref()
+                .and_then(SubstreamPlan::flat7x_rates)
+                .is_some() =>
+        {
+            let mut file = open_native_input(&input_path)?;
             if fresh_input {
                 file = file.for_initial_measurement(run_identity.programme.as_str().as_bytes());
             } else if let Some(expected) = expected_sha256 {
                 file = file.with_expected_sha256(expected);
             }
-            streamed_reader = std::sync::Mutex::new(Box::new(file));
+            streamed_reader = stream_reader(file);
             parse_selected_riff_pcm24_streamed(&streamed_reader, None)
                 .map_err(EncodeRequestError::Riff)?
         }

@@ -599,6 +599,48 @@ fn extended_beds_match_explicit_fixed_objects() {
 }
 
 #[test]
+fn separate_flat7x_rates_preserve_cold_and_cached_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cue.wav");
+    fs::write(
+        &input,
+        synthetic_adm::synthetic_cue_samples_with_format(8193, false),
+    )
+    .unwrap();
+    let encode = |name: &str, core: &str, surround: &str, hit: bool| {
+        let folder = dir.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        let output = folder.join("cue.candidate.ec3");
+        let result = Command::new(env!("CARGO_BIN_EXE_jocforge"))
+            .arg("encode")
+            .arg(&input)
+            .arg(&output)
+            .args([
+                "--joc-layout",
+                "flat7x",
+                "--core-rate",
+                core,
+                "--surround-rate",
+                surround,
+            ])
+            .env("JOCFORGE_CACHE_DIR", dir.path().join("cache"))
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{log}");
+        assert_eq!(log.contains("Loudness cache hit"), hit, "{log}");
+        fs::read(output).unwrap()
+    };
+    let cold = encode("cold", "640", "384", false);
+    assert!(!cold.is_empty());
+    assert_eq!(cold, encode("warm", "640", "384", true));
+    let swapped = encode("swapped", "384", "640", true);
+    assert_eq!(swapped.len(), cold.len());
+    assert_eq!(&cold[2560..2562], &[0x0b, 0x77]);
+    assert_eq!(&swapped[1536..1538], &[0x0b, 0x77]);
+}
+
+#[test]
 fn expected_input_digest_verifies_cold_and_cached_encodes() {
     use jocforge_io::pcm::riff_pcm24::{FileRiffDataReader, RiffDataReader};
 
