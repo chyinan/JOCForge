@@ -13,7 +13,7 @@ exclude = ["tests/*.rs", "examples"]
 test-support = []
 
 [dependencies]
-jocforge-domain = { path = "../jocforge-domain", version = "1.3.0", default-features = false }
+jocforge-domain = { path = "../jocforge-domain", version = "2.0.0", default-features = false }
 sha2 = { version = "=0.10.9", default-features = false }
 serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
 
@@ -21,8 +21,8 @@ serde_json = { version = "=1.0.154", default-features = false, features = ["std"
 windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-jocforge-application = { path = "../jocforge-application", version = "1.3.0" }
-jocforge-domain = { path = "../jocforge-domain", version = "1.3.0", features = ["test-support"] }
+jocforge-application = { path = "../jocforge-application", version = "2.0.0" }
+jocforge-domain = { path = "../jocforge-domain", version = "2.0.0", features = ["test-support"] }
 
 [lints]
 workspace = true
