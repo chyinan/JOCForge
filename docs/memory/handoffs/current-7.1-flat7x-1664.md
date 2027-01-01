@@ -3,13 +3,19 @@ status: current
 topic: 7.1-flat7x-1664-handoff
 spec: JOCForge
 confidence: package-backed-target
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 tags:
   - handoff
   - AU
   - I0
   - D0
 ---
+
+## 2027-01-01：独立码率与流式读取
+
+PR #52 的合成 ADM 回归测试 `one_callback_cue::xml_pair_preflight_matches_encoded_budget` 验证了 768 + 384 kbps 的 XML 预检与实际编码均为 1152 kbps、每 AU 4608 字节。独立码率的原生文件路径逐块读取 PCM，`separate_flat7x_rates_preserve_cold_and_cached_output` 覆盖冷启动、缓存命中以及同总码率的子流交换。
+
+Linux Release 对照采用 `support/synthetic_adm.rs` 的 45 秒、48 kHz、15 轨合成输入（97,224,306 字节）。相对 `94159091`，640 + 384 kbps 冷启动的 `/usr/bin/time` 峰值 RSS 从 195,072 KiB 降至 93,348 KiB。该组合及 768 + 384、384 + 640、1024 + 1024 的输出均逐字节一致。此结果仅覆盖该输入，硬件播放仍需独立验证。
 
 ## 2026-12-31：原生 Flat7x 输入摘要校验
 
@@ -976,3 +982,22 @@ and `extreme-overlap*/result.json` under
 a single F03/F04 numerical producer with two typed consumers and compact,
 bounded handoff data. It should avoid preserving full MAIN owner roots
 while retaining separate Meter/MAIN F05 derivation and publication order.
+
+## Independent rates for raw Flat7x
+
+The optional two-rate path uses a 5.1 independent frame with LFE and a
+dependent frame mapping both surround pairs. The existing carrier and
+total-rate paths retain their previous layouts. A six-block frame at
+48 kHz lasts 32 ms, so each frame occupies four bytes per kbps.
+
+Synthetic 48 kHz ADM cues exercised all 36 pairs of 384, 448, 576, 640,
+768 and 1024 kbps over 121 and 1441 access units. Frame lengths matched
+the requested rates. External verification parsed every JOC and OAMD
+payload. Both FFmpeg and oadec reproduced the isolated channel cues.
+Repeat encodes matched byte for byte within each configuration.
+
+Three fresh 46.112-second synthetic encodes per case with six CPUs gave
+median times of 5.161 s for standard Flat7x 1024, 4.594 s for 640 + 384
+and 4.709 s for 1024 + 1024. Filesystem cache state was uncontrolled.
+These timings are specific to this fixture. Hardware compatibility
+requires separate playback testing.

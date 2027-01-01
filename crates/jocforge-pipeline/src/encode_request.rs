@@ -567,24 +567,18 @@ pub fn encode_job_xml_with_signalling(
     preflight_only: bool,
     signalling: EmdfCarriageProfile,
 ) -> Result<(), EncodeRequestError> {
-    encode_xml_request(
-        job_xml_path,
-        layout,
-        preflight_only,
-        signalling,
-        false,
-        None,
-    )
+    encode_xml_request(job_xml_path, layout, preflight_only, signalling, None)
 }
+
 fn encode_xml_request(
     job_xml_path: &Path,
     layout: JocReconstructionLayout,
     preflight_only: bool,
     signalling: EmdfCarriageProfile,
-    ac3_core: bool,
-    cmaf_rate: Option<u32>,
+    topology: Option<&SubstreamPlan>,
 ) -> Result<(), EncodeRequestError> {
     validate_signalling(layout, signalling)?;
+    let cmaf_rate = topology.and_then(SubstreamPlan::cmaf_rate);
     let request = resolve_job_xml_request(job_xml_path, cmaf_rate.is_some())?;
     if !preflight_only {
         return run_worker(
@@ -603,7 +597,7 @@ fn encode_xml_request(
             .name("jocforge-job-xml-preflight".to_owned())
             .stack_size(ENCODE_REQUEST_STACK_BYTES)
             .spawn_scoped(scope, move || {
-                run_job_xml_preflight(&request, layout, ac3_core, cmaf_rate)
+                run_job_xml_preflight(&request, layout, topology)
             })
             .map_err(|_| EncodeRequestError::WorkerUnavailable)?;
         worker
@@ -654,17 +648,55 @@ fn resolve_job_xml_request(
     })
 }
 
+// A six-block access unit spans 32 ms at 48 kHz, or four bytes per kbps.
+fn flat7x_pair_budget(topology: Option<&SubstreamPlan>, fallback: (usize, u32)) -> (usize, u32) {
+    match topology.and_then(SubstreamPlan::flat7x_rates) {
+        Some([core, surround]) => {
+            let total = core + surround;
+            ((total * 4) as usize, total)
+        }
+        None => fallback,
+    }
+}
+
+type StreamReader = std::sync::Mutex<Box<dyn jocforge_io::pcm::riff_pcm24::RiffDataReader>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_native_input(
+    path: &Path,
+) -> Result<jocforge_io::pcm::riff_pcm24::FileRiffDataReader, EncodeRequestError> {
+    jocforge_io::pcm::riff_pcm24::FileRiffDataReader::open(path)
+        .map_err(|error| EncodeRequestError::InputFile(RiffPcm24FileReadError::from_io(error)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stream_reader(file: jocforge_io::pcm::riff_pcm24::FileRiffDataReader) -> StreamReader {
+    std::sync::Mutex::new(Box::new(file))
+}
+
 fn run_job_xml_preflight(
     request: &ResolvedJobXmlRequest,
     layout: JocReconstructionLayout,
-    ac3_core: bool,
-    cmaf_rate: Option<u32>,
+    topology: Option<&SubstreamPlan>,
 ) -> Result<(), EncodeRequestError> {
     if request.output_path.exists() {
         return Err(EncodeRequestError::OutputAlreadyExists);
     }
-    let resource = read_resource(&request.input_path).map_err(EncodeRequestError::InputFile)?;
-    let parsed = parse_selected_riff_pcm24(&resource, None).map_err(EncodeRequestError::Riff)?;
+    let resource;
+    #[cfg(not(target_arch = "wasm32"))]
+    let reader = topology
+        .and_then(SubstreamPlan::flat7x_rates)
+        .map(|_| open_native_input(&request.input_path).map(stream_reader))
+        .transpose()?;
+    #[cfg(target_arch = "wasm32")]
+    let reader: Option<StreamReader> = None;
+    let parsed = if let Some(reader) = &reader {
+        parse_selected_riff_pcm24_streamed(reader, None)
+    } else {
+        resource = read_resource(&request.input_path).map_err(EncodeRequestError::InputFile)?;
+        parse_selected_riff_pcm24(&resource, None)
+    }
+    .map_err(EncodeRequestError::Riff)?;
     let adm = parsed
         .selected_adm_payloads()
         .map_err(EncodeRequestError::Riff)?;
@@ -732,14 +764,15 @@ fn run_job_xml_preflight(
             )
         }
     };
-    let (frame_bytes, total_kbps) = if let Some(rate) = cmaf_rate {
+    let (frame_bytes, total_kbps) = if let Some(rate) = topology.and_then(SubstreamPlan::cmaf_rate)
+    {
         validate_cmaf_source(codec_rate, EmdfCarriageProfile::EtsiEmdf)?;
         ((rate * 4) as usize, rate)
-    } else if ac3_core {
+    } else if topology.and_then(SubstreamPlan::ac3_core_lfe).is_some() {
         validate_ac3_core_rate(codec_rate)?;
         (5120, 1280)
     } else {
-        (frame_bytes, total_kbps)
+        flat7x_pair_budget(topology, (frame_bytes, total_kbps))
     };
     println!(
         "preflight_only=true\njob_xml_path={}\njob_xml_sha256={}\nconfig_sha256={}\ninput_kind={}\ninput_path={}\ninput_file_sha256={}\ninput_file_bytes={}\nsample_rate_hz={}\nchannels={}\npcm_bits={}\nsamples_per_channel={}\nrender_samples_per_channel={}\ndata_rate_kbps={}\naggregate_rate_kbps={}\nframe_bytes={}\noutput_path={}\noutput_exists=false\noutput_created=false\nmeter_started=false\nsource_callbacks_started=false",
@@ -1245,14 +1278,7 @@ pub fn encode_xml_substream_layout(
         return Err(EncodeRequestError::UnsupportedJocLayout);
     }
     if preflight {
-        return encode_xml_request(
-            path,
-            layout,
-            true,
-            signalling,
-            topology.ac3_core_lfe().is_some(),
-            topology.cmaf_rate(),
-        );
+        return encode_xml_request(path, layout, true, signalling, Some(&topology));
     }
     let request = resolve_job_xml_request(path, topology.cmaf_rate().is_some())?;
     run_encode_worker(EncodeWorkerRequest {
@@ -1560,12 +1586,10 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         selected_full_file_job_xml(&input_reference, &output_reference, rate_kbps).into_bytes()
     };
     let run_identity = fresh_run_identity()?;
-    // A native, non-composed run streams the resource from disk: the walk reads headers and
-    // metadata, and the PCM payload is served block by block from the same handle, so the whole ADM
-    // is never resident. The composed path still reads it whole: it currently hangs for an
-    // unresolved, pre-existing reason documented in docs/memory/agents/implementation-agent.md.
+    // Explicit Flat7x pairs use the same block reader as standalone native
+    // encodes. Other compositions still require their resident input path.
     let resident_resource: std::sync::Arc<[u8]>;
-    let streamed_reader: std::sync::Mutex<Box<dyn jocforge_io::pcm::riff_pcm24::RiffDataReader>>;
+    let streamed_reader: StreamReader;
     let parsed = match resource {
         Some(bytes) => {
             resident_resource = bytes;
@@ -1573,17 +1597,19 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         }
         // The reader is native-only; the browser hands over resident bytes instead.
         #[cfg(not(target_arch = "wasm32"))]
-        None if topology.is_none() => {
-            let mut file = jocforge_io::pcm::riff_pcm24::FileRiffDataReader::open(&input_path)
-                .map_err(|error| {
-                    EncodeRequestError::InputFile(RiffPcm24FileReadError::from_io(error))
-                })?;
+        None if topology.is_none()
+            || topology
+                .as_ref()
+                .and_then(SubstreamPlan::flat7x_rates)
+                .is_some() =>
+        {
+            let mut file = open_native_input(&input_path)?;
             if fresh_input {
                 file = file.for_initial_measurement(run_identity.programme.as_str().as_bytes());
             } else if let Some(expected) = expected_sha256 {
                 file = file.with_expected_sha256(expected);
             }
-            streamed_reader = std::sync::Mutex::new(Box::new(file));
+            streamed_reader = stream_reader(file);
             parse_selected_riff_pcm24_streamed(&streamed_reader, None)
                 .map_err(EncodeRequestError::Riff)?
         }
@@ -1689,6 +1715,8 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
             data_rate_kbps,
         )
     };
+    let (frame_bytes, aggregate_rate_kbps) =
+        flat7x_pair_budget(topology.as_ref(), (frame_bytes, aggregate_rate_kbps));
     let ac3_core = topology
         .as_ref()
         .is_some_and(|plan| plan.ac3_core_lfe().is_some());
@@ -2323,7 +2351,7 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
         roots.phase_generation(),
     );
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some((_, mut file)) = composition {
+    if let Some((plan, mut file)) = composition {
         roots
             .output()
             .validate_finalize_proposal(&finalize_proposal)
@@ -2339,6 +2367,8 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
                 roots.published_aus() * u64::from(rate) * 4
             } else if ac3_core {
                 roots.published_aus() * 5120
+            } else if plan.flat7x_rates().is_some() {
+                roots.published_aus() * frame_bytes as u64
             } else {
                 roots.durable_bytes()
             }

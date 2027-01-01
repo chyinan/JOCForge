@@ -73,7 +73,15 @@ impl SubstreamPlan {
             return Err("spectral rows do not match the substream plan".into());
         }
         let last = self.frames.len() - 1;
-        let sizes = if let Some(rate) = self.cmaf_rate() {
+        let sizes = if let Some([core, surround]) = self.flat7x_rates() {
+            if self.partition != BlockPartition::Six
+                || self.emdf_location != EmdfLocation::SkipField
+                || bytes != ((core + surround) * 4) as usize
+            {
+                return Err("invalid Flat7x pair budget or carriage".into());
+            }
+            vec![core as usize * 2, surround as usize * 2]
+        } else if let Some(rate) = self.cmaf_rate() {
             if self.partition != BlockPartition::Six
                 || self.frames.len() != 2
                 || self.emdf_location != EmdfLocation::FrameEnd
@@ -368,6 +376,7 @@ impl Syncframe<'_> {
         let acmod: u8 = match n {
             1 => 1,
             2 => 2,
+            4 => 6,
             5 => 7,
             _ => return Err("invalid substream width".into()),
         };

@@ -196,43 +196,100 @@ fn relative_loudness_cache_override_stays_under_the_working_directory() {
 }
 
 #[test]
-fn xml_downmix_reaches_both_ac3_core_paths() {
+fn xml_pair_preflight_matches_encoded_budget() {
+    use jocforge::encode_request::{SubstreamPlan, encode_xml_substream_layout};
+    use jocforge_application::meter_source_bridge::JocReconstructionLayout;
+
+    // Capture the public API's printed report without changing the production interface.
+    if std::env::var_os("JOCFORGE_TEST_XML_PAIR").is_none() {
+        let run = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env("JOCFORGE_TEST_XML_PAIR", "1")
+            .output()
+            .unwrap();
+        let report = String::from_utf8(run.stdout).unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(
+            report.contains("aggregate_rate_kbps=1152\nframe_bytes=4608\n"),
+            "{report}"
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (job, xml) = synthetic_xml_job(dir.path());
+    fs::write(&job, xml.replace("<data_rate>1024", "<data_rate>384")).unwrap();
+    let output = dir.path().join("out/mix.candidate.ec3");
+    let layout = JocReconstructionLayout::Flat7x;
+    for preflight in [true, false] {
+        encode_xml_substream_layout(
+            &job,
+            layout,
+            layout.default_emdf_signalling(),
+            preflight,
+            SubstreamPlan::flat7x_pair(768, 384).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(output.exists(), !preflight);
+    }
+    let stream = fs::read(output).unwrap();
+    assert!(!stream.is_empty());
+    assert_eq!(stream.len() % 4608, 0);
+    for unit in stream.chunks_exact(4608) {
+        assert_eq!(&unit[..2], &[0x0b, 0x77]);
+        assert_eq!(&unit[3072..3074], &[0x0b, 0x77]);
+    }
+}
+
+fn synthetic_xml_job(dir: &std::path::Path) -> (std::path::PathBuf, String) {
     let vectors: serde_json::Value = serde_json::from_slice(include_bytes!(
         "../../jocforge-domain/tests/fixtures/job_configuration/job-configuration-vectors.json"
     ))
     .unwrap();
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(dir.join("input.wav"), synthetic_adm::synthetic_cue(64)).unwrap();
+    let xml_path = |p: &std::path::Path| {
+        p.to_str()
+            .unwrap()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+    };
+    let job = dir.join("job.xml");
+    let xml = vectors["config_cases"][0]["input_xml"]
+        .as_str()
+        .unwrap()
+        .replacen(
+            "<path>fixture</path>",
+            &format!("<path>{}</path>", xml_path(dir)),
+            1,
+        )
+        .replace(
+            "<path>fixture</path>",
+            &format!("<path>{}</path>", xml_path(&out)),
+        )
+        .replace("out.ec3", "mix.candidate.ec3");
+    (job, xml)
+}
+
+#[test]
+fn xml_downmix_reaches_both_ac3_core_paths() {
     for args in [
         &["--joc-layout", "flat7x"][..],
         &["--joc-layout", "idx0", "--carriage", "legacy-ac3"][..],
     ] {
         let dir = tempfile::tempdir().unwrap();
+        let (job, xml) = synthetic_xml_job(dir.path());
         let out = dir.path().join("out");
-        fs::create_dir(&out).unwrap();
-        fs::write(
-            dir.path().join("input.wav"),
-            synthetic_adm::synthetic_cue(64),
-        )
-        .unwrap();
-        let xml_path = |p: &std::path::Path| {
-            p.to_str()
-                .unwrap()
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-        };
-        let job = dir.path().join("job.xml");
-        let xml = vectors["config_cases"][0]["input_xml"]
-            .as_str()
-            .unwrap()
-            .replacen(
-                "<path>fixture</path>",
-                &format!("<path>{}</path>", xml_path(dir.path())),
-                1,
-            )
-            .replace(
-                "<path>fixture</path>",
-                &format!("<path>{}</path>", xml_path(&out)),
-            )
-            .replace("out.ec3", "mix.candidate.ec3")
+        let xml = xml
             .replace("<data_rate>1024", "<data_rate>640")
             .replace(
                 "<preferred_downmix_mode>loro",
@@ -539,6 +596,48 @@ fn extended_beds_match_explicit_fixed_objects() {
         assert_eq!(actual.len(), 3072);
         assert!(actual == reference, "{bed:?}");
     }
+}
+
+#[test]
+fn separate_flat7x_rates_preserve_cold_and_cached_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cue.wav");
+    fs::write(
+        &input,
+        synthetic_adm::synthetic_cue_samples_with_format(8193, false),
+    )
+    .unwrap();
+    let encode = |name: &str, core: &str, surround: &str, hit: bool| {
+        let folder = dir.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        let output = folder.join("cue.candidate.ec3");
+        let result = Command::new(env!("CARGO_BIN_EXE_jocforge"))
+            .arg("encode")
+            .arg(&input)
+            .arg(&output)
+            .args([
+                "--joc-layout",
+                "flat7x",
+                "--core-rate",
+                core,
+                "--surround-rate",
+                surround,
+            ])
+            .env("JOCFORGE_CACHE_DIR", dir.path().join("cache"))
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{log}");
+        assert_eq!(log.contains("Loudness cache hit"), hit, "{log}");
+        fs::read(output).unwrap()
+    };
+    let cold = encode("cold", "640", "384", false);
+    assert!(!cold.is_empty());
+    assert_eq!(cold, encode("warm", "640", "384", true));
+    let swapped = encode("swapped", "384", "640", true);
+    assert_eq!(swapped.len(), cold.len());
+    assert_eq!(&cold[2560..2562], &[0x0b, 0x77]);
+    assert_eq!(&swapped[1536..1538], &[0x0b, 0x77]);
 }
 
 #[test]

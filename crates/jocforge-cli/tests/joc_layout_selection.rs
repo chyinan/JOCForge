@@ -54,6 +54,51 @@ fn aggregate_rate_requires_flat7x_and_excludes_a_second_rate() {
 }
 
 #[test]
+fn separate_rates_require_a_complete_raw_flat7x_pair() {
+    let (input, output) = invocation_paths(101);
+    for args in [
+        &["--joc-layout", "flat7x", "--core-rate", "768"][..],
+        &["--joc-layout", "flat7x", "--surround-rate", "384"],
+        &[
+            "--joc-layout",
+            "idx3",
+            "--core-rate",
+            "768",
+            "--surround-rate",
+            "384",
+        ],
+        &[
+            "--joc-layout",
+            "flat7x",
+            "--core-rate",
+            "768",
+            "--surround-rate",
+            "384",
+            "--total-rate",
+            "1024",
+        ],
+        &[
+            "--joc-layout",
+            "flat7x",
+            "--core-rate",
+            "1025",
+            "--surround-rate",
+            "384",
+        ],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_jocforge"))
+            .arg("encode")
+            .arg(&input)
+            .arg(&output)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert!(!output.exists());
+    }
+}
+
+#[test]
 fn wash_cli_vectors_select_or_reject_layout_before_source_admission() {
     let vectors: Value = serde_json::from_slice(CLI_SELECTOR_VECTORS).unwrap();
     assert!(!vectors["contains_media"].as_bool().unwrap());
